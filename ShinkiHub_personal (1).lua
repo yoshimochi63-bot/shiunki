@@ -185,6 +185,12 @@ initAttr("SurvivalPreBossHeal", true)
 initAttr("SurvivalPreBossHpPct", 90)
 initAttr("SurvivalAutoUseActivations", true)
 initAttr("SurvivalAutoVoteCard", false)
+initAttr("SurvivalSmartHunt", false)
+initAttr("SurvivalSmartRoute1", "Auto")
+initAttr("SurvivalSmartRoute2", "Auto")
+initAttr("SurvivalSmartRoute3", "Auto")
+initAttr("SurvivalSmartOtherRoute", "Auto")
+initAttr("SurvivalSmartUtilityFallback", false)
 initAttr("SurvivalCardPref1", "Shiny")
 initAttr("SurvivalCardPref2", "Mythical")
 initAttr("SurvivalCardPref3", "Legendary")
@@ -433,6 +439,12 @@ pcall(function()
 			SurvivalPreBossHpPct = "number",
 			SurvivalAutoUseActivations = "boolean",
 			SurvivalAutoVoteCard = "boolean",
+			SurvivalSmartHunt = "boolean",
+			SurvivalSmartRoute1 = "string",
+			SurvivalSmartRoute2 = "string",
+			SurvivalSmartRoute3 = "string",
+			SurvivalSmartOtherRoute = "string",
+			SurvivalSmartUtilityFallback = "boolean",
 			SurvivalCardPref1 = "string",
 			SurvivalCardPref2 = "string",
 			SurvivalCardPref3 = "string",
@@ -670,6 +682,12 @@ do
 		SurvivalPreBossHpPct = "number",
 		SurvivalAutoUseActivations = "boolean",
 		SurvivalAutoVoteCard = "boolean",
+		SurvivalSmartHunt = "boolean",
+		SurvivalSmartRoute1 = "string",
+		SurvivalSmartRoute2 = "string",
+		SurvivalSmartRoute3 = "string",
+		SurvivalSmartOtherRoute = "string",
+		SurvivalSmartUtilityFallback = "boolean",
 		SurvivalCardPref1 = "string",
 		SurvivalCardPref2 = "string",
 		SurvivalCardPref3 = "string",
@@ -980,14 +998,17 @@ local function isAutoCatchActive()
 end
 
 local function isAutoFarmGrass()
+	if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() then return true end
 	return isAutoCatchActive() and LocalPlayer:GetAttribute("AutoFarmGrass") == true
 end
 
 local function isAutoOverworldHunt()
+	if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() then return false end
 	return isAutoCatchActive() and LocalPlayer:GetAttribute("AutoOverworldHunt") == true
 end
 
 local function isAutoFightApex()
+	if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() then return SurvivalBot.smartRanking() end
 	return isAutoCatchActive() and LocalPlayer:GetAttribute("AutoFightApex") == true
 end
 
@@ -1000,7 +1021,7 @@ local function isChestAutoEscape()
 end
 
 local function isAnyCatchBotActive()
-	return isAutoCatchActive()
+	return isAutoCatchActive() or (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive())
 end
 
 function CatchBot.syncHuntMasterFromToggles(changedAttr)
@@ -11292,6 +11313,13 @@ do
 				if type(SurvivalBot.isLobbyReserved) == "function" and SurvivalBot.isLobbyReserved() then
 					return true, "survival"
 				end
+				if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() then
+					if myKey == "catch" or myKey == "apex" then
+						if Prio.isTaskDemanding("heal") then return true, "heal" end
+						return false, nil
+					end
+					return true, "survival"
+				end
 			end
 			local order = Prio.getOrder()
 			for _, otherKey in order do
@@ -11337,6 +11365,7 @@ do
 		"WebhookOnPause", "WebhookOnCaught", "WebhookOnApex", "WebhookOnOutOfPlates", "WebhookOnWarn",
 		"SurvivalAutoJoin", "SurvivalAutoReady", "SurvivalPreBossHeal", "SurvivalPreBossHpPct",
 		"SurvivalAutoUseActivations", "SurvivalAutoVoteCard",
+		"SurvivalSmartHunt", "SurvivalSmartRoute1", "SurvivalSmartRoute2", "SurvivalSmartRoute3", "SurvivalSmartOtherRoute", "SurvivalSmartUtilityFallback",
 		"SurvivalCardPref1", "SurvivalCardPref2", "SurvivalCardPref3",
 		"MerchantAutoBuy", "MerchantBuyBelowPct", "MerchantSelectedItemsJson", "MerchantPrioritizeCardWhenLow",
 		"CraftAutoEnabled", "CraftAutoBelowPct", "CraftHideLocked", "CraftSelectedOffersJson", "CraftGoalsJson", "CraftGoalsAutoCraft", "CraftGoalsAutoSubComponents", "CraftMaterialFarmEnabled", "CraftFarmApex", "CraftFarmKeepers", "CraftFarmBosses", "CraftFarmWilds",
@@ -11730,6 +11759,12 @@ do
 			SurvivalPreBossHpPct = 90,
 			SurvivalAutoUseActivations = true,
 			SurvivalAutoVoteCard = false,
+			SurvivalSmartHunt = false,
+			SurvivalSmartRoute1 = "Auto",
+			SurvivalSmartRoute2 = "Auto",
+			SurvivalSmartRoute3 = "Auto",
+			SurvivalSmartOtherRoute = "Auto",
+			SurvivalSmartUtilityFallback = false,
 			SurvivalCardPref1 = "Shiny",
 			SurvivalCardPref2 = "Mythical",
 			SurvivalCardPref3 = "Legendary",
@@ -11909,6 +11944,12 @@ do
 		SurvivalPreBossHpPct = "number",
 		SurvivalAutoUseActivations = "boolean",
 		SurvivalAutoVoteCard = "boolean",
+		SurvivalSmartHunt = "boolean",
+		SurvivalSmartRoute1 = "string",
+		SurvivalSmartRoute2 = "string",
+		SurvivalSmartRoute3 = "string",
+		SurvivalSmartOtherRoute = "string",
+		SurvivalSmartUtilityFallback = "boolean",
 		SurvivalCardPref1 = "string",
 		SurvivalCardPref2 = "string",
 		SurvivalCardPref3 = "string",
@@ -17429,6 +17470,7 @@ setAllAutomationsOff = function(reasonMsg)
 	LocalPlayer:SetAttribute("AutoCollectChests", false)
 	LocalPlayer:SetAttribute("AutoStoryline", false)
 	LocalPlayer:SetAttribute("SurvivalAutoJoin", false)
+	LocalPlayer:SetAttribute("SurvivalSmartHunt", false)
 	LocalPlayer:SetAttribute("MerchantAutoBuy", false)
 	LocalPlayer:SetAttribute("CraftAutoEnabled", false)
 	LocalPlayer:SetAttribute("CraftMaterialFarmEnabled", false)
@@ -19395,6 +19437,8 @@ Diag.runProtected("Boot:CatchBot", function()
 		return RARITY_NORMALIZE[raw] or "Common"
 	end
 
+	CatchBot.speciesRarityForSmart = getNormalizedSpeciesRarity
+
 	local function computeOverallGradeFromGrades(gradesTable)
 		if typeof(gradesTable) ~= "table" then
 			return "?", 0
@@ -19749,8 +19793,8 @@ Diag.runProtected("Boot:CatchBot", function()
 	end
 
 	function CatchBot.isSurvivalSelectedShiny(inSurvival)
-		return inSurvival == true and CatchBot.configuredHuntMode() == "SelectedShiny"
-			and (isAutoCatchActive() or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true)
+		return inSurvival == true and ((type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive())
+			or (CatchBot.configuredHuntMode() == "SelectedShiny" and (isAutoCatchActive() or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true)))
 	end
 
 	function CatchBot.collectSurvivalHuntTargets(pins, targets)
@@ -21326,7 +21370,11 @@ Diag.runProtected("Boot:CatchBot", function()
 		if questAction == "wild" then forcedSpecies = nil; storyFightFallback = true end
 		local huntTargets = nil
 		if survivalSelected then
-			huntTargets = CatchBot.collectSurvivalHuntTargets(CatchBot.selectedPatchIds, CatchBot.readHuntTargets())
+			if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() then
+				huntTargets = CatchBot.getActiveHuntTargets() or {}
+			else
+				huntTargets = CatchBot.collectSurvivalHuntTargets(CatchBot.selectedPatchIds, CatchBot.readHuntTargets())
+			end
 		elseif huntMode == "Selected" or huntMode == "SelectedShiny" then
 			huntTargets = CatchBot.getActiveHuntTargets()
 		end
@@ -23999,7 +24047,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		if not isAutoFightApex() then
 			return false
 		end
-		if StoryBot ~= nil and type(StoryBot.getActiveQuestApexHold) == "function" and StoryBot.getActiveQuestApexHold(false) ~= nil then
+		if not (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive()) and StoryBot ~= nil and type(StoryBot.getActiveQuestApexHold) == "function" and StoryBot.getActiveQuestApexHold(false) ~= nil then
 			return false
 		end
 		local readyList = CatchBot.scanApexTargets(false)
@@ -24038,6 +24086,7 @@ Diag.runProtected("Boot:CatchBot", function()
 	-- is about to wake up (timer <= ApexNightWaitSec) or Night is about to begin within ApexNightWaitSec (default 120s = 2m).
 	-- Never holds if ANY checked Night-Only Apex is already fightable right now!
 	function CatchBot.getPendingNightApexHold(forceRefresh)
+		if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() then return nil end
 		local hasLpAttr = (LocalPlayer ~= nil and type(LocalPlayer.GetAttribute) == "function")
 		if not isAutoFightApex() or (hasLpAttr and LocalPlayer:GetAttribute("ApexPrioritizeNight") == false) then
 			return nil
@@ -24075,7 +24124,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		local curMapId = if ArrivalRoute ~= nil and type(ArrivalRoute.findLocalMapId) == "function"
 			then ArrivalRoute.findLocalMapId(LocalPlayer)
 			else nil
-		local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false)
+		local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true)
 			and (type(HealBot.isInActiveSurvivalRun) == "function")
 			and HealBot.isInActiveSurvivalRun()
 		local okPd, pdata = pcall(PlayerData.Find, LocalPlayer)
@@ -24250,7 +24299,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		local curMapId = if ArrivalRoute ~= nil and type(ArrivalRoute.findLocalMapId) == "function"
 			then ArrivalRoute.findLocalMapId(LocalPlayer)
 			else nil
-		local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false)
+		local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true)
 			and (type(HealBot.isInActiveSurvivalRun) == "function")
 			and HealBot.isInActiveSurvivalRun()
 		local okPd, pdata = pcall(PlayerData.Find, LocalPlayer)
@@ -24331,13 +24380,14 @@ Diag.runProtected("Boot:CatchBot", function()
 	-- on other unlocked routes (works normally outside Survival; safely paused during active Survival when
 	-- Protect Survival Run is ON, while local route Apexes still run!).
 	function CatchBot.findReadyRemoteApex(forceRefresh)
+		if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() then return nil end
 		if not isAutoFightApex() then
 			return nil
 		end
 		if StoryBot ~= nil and type(StoryBot.getActiveQuestApexHold) == "function" and StoryBot.getActiveQuestApexHold(false) ~= nil then
 			return nil
 		end
-		local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false)
+		local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true)
 			and (type(HealBot.isInActiveSurvivalRun) == "function")
 			and HealBot.isInActiveSurvivalRun()
 		if inSurvLocked then
@@ -25345,7 +25395,7 @@ Diag.runProtected("Boot:CatchBot", function()
 
 	function CatchBot.getAllowedPatchFilter(targetMapId)
 		-- V10.0.25/V10.0.27: When Auto-Hunt Unowned Pedia is ON, automatically steer Grass Farm to LIVE best patch(es) for the next unowned species!
-		if LocalPlayer:GetAttribute("CatchPediaAutoHunt") == true and type(CatchBot.computePediaHuntPlan) == "function" then
+		if not (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive()) and LocalPlayer:GetAttribute("CatchPediaAutoHunt") == true and type(CatchBot.computePediaHuntPlan) == "function" then
 			local pPlan = CatchBot.computePediaHuntPlan(targetMapId, false)
 			if pPlan ~= nil and pPlan.target ~= nil and pPlan.target.availableNow == true and pPlan.target.routeId == targetMapId then
 				if pPlan.target.isAllEncounter == true then
@@ -28462,6 +28512,62 @@ Diag.runProtected("Boot:SurvivalBot", function()
 	makeCardPrefDropdown("Card Priority #2", "SurvivalCardPref2")
 	makeCardPrefDropdown("Card Priority #3", "SurvivalCardPref3")
 
+	createToggleRow(survCard, "survival", "Smart Survival Hunting",
+		"Rank with local Apex, then verified Enraged; grass fallback until goal boosts are maxed. Then selected shiny grass hunt.", "SurvivalSmartHunt")
+	for _, rec in ipairs({
+		{"Lush Longtrail card goal", "SurvivalSmartRoute1"},
+		{"Bloombright Ruins card goal", "SurvivalSmartRoute2"},
+		{"Hollow Overgrown card goal", "SurvivalSmartRoute3"},
+		{"Other Survival routes card goal", "SurvivalSmartOtherRoute"},
+	}) do
+		makeCycleRow(survCard, "survival", rec[1], "Auto uses selected species rarity (Lush: Rare + Shiny). Manual uses your card priorities.",
+			rec[2], (if rec[2] == "SurvivalSmartRoute1" then {"Auto","Rare","Shiny","HiddenPassive","Manual"} else {"Auto","Rare","Legendary","Mythical","Shiny","HiddenPassive","Manual"}), function(v)
+				if v == "Auto" then return "Auto (Route & targets)" end
+				if v == "Manual" then return "Manual card priorities" end
+				if v == "Shiny" then return "Shiny only" end
+				return "Shiny + " .. tostring(v)
+			end)
+	end
+	createToggleRow(survCard, "survival", "Smart Card Utility Fallback",
+		"If no goal card is available, allow Euphoria, healing, merchant and other useful non-rarity cards. OFF = manual choice.", "SurvivalSmartUtilityFallback")
+	do
+		local smartRow = appendCardRow(survCard, 78)
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -24, 0, 39)
+		lbl.Position = UDim2.fromOffset(12, 2)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = "Smart Hunt: Off"
+		lbl.TextWrapped = true
+		lbl.TextColor3 = THEME.Cyan
+		lbl.TextSize = 10.5
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Parent = smartRow
+		setFont(lbl, Enum.FontWeight.Medium)
+		SurvivalBot.smartProgressLbl = lbl
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, -24, 0, 28)
+		btn.Position = UDim2.fromOffset(12, 44)
+		btn.BackgroundColor3 = THEME.ControlBg
+		btn.BorderSizePixel = 0
+		btn.Text = "Confirm maxed cards (this run only)"
+		btn.TextColor3 = THEME.ControlText
+		btn.TextSize = 11
+		btn.Parent = smartRow
+		addCorner(btn, 7)
+		setFont(btn, Enum.FontWeight.SemiBold)
+		btn.MouseButton1Click:Connect(function()
+			if type(SurvivalBot.smartActive) ~= "function" or not SurvivalBot.smartActive() or SurvivalBot.smartGoalKey == nil then return end
+			if SurvivalBot.smartConfirmed == SurvivalBot.smartGoalKey then
+				SurvivalBot.smartConfirmed = nil
+			else
+				SurvivalBot.smartConfirmed = SurvivalBot.smartGoalKey
+			end
+			if type(SurvivalBot.smartUpdate) == "function" then SurvivalBot.smartUpdate(SurvivalBot.lastRunSnapshot) end
+		end)
+		SurvivalBot.smartConfirmBtn = btn
+	end
+
+
 	SurvivalBot.lastRunSnapshot = nil
 	SurvivalBot.lastPartySnapshot = nil
 	local voteCompletedPulls = {}
@@ -28677,7 +28783,222 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		return false
 	end
 
+
+	-- Smart Survival: explicit, run-local boost evidence; never infer max from rank or vote requests.
+	SurvivalBot.smartCaps = { Shiny = 5, Rare = 4, Legendary = 5, Mythical = 5, HiddenPassive = 6 }
+	SurvivalBot.smartPerLevel = { Shiny = 40, Rare = 40, Legendary = 40, Mythical = 80, HiddenPassive = 50 }
+	function SurvivalBot.smartCardKey(value)
+		if type(value) ~= "string" then return nil end
+		local s = value:lower():gsub("[^%a%d]", "")
+		s = s:gsub("^passive", ""):gsub("level%d+$", ""):gsub("lv%d+$", ""):gsub("%d+$", "")
+		for _, key in ipairs({"Shiny", "Rare", "Legendary", "Mythical", "HiddenPassive"}) do
+			local k = key:lower()
+			if s == k or s == k.."boost" or s == k.."encounter" or s == k.."encounters"
+				or s == "boost"..k or s == k.."encounterboost" or s == k.."encountersboost" or s == "boost"..k.."encounters"
+				or (key == "HiddenPassive" and s == "hiddenpassives") then return key end
+		end
+		return nil
+	end
+	function SurvivalBot.smartGoalList(mapId, preset, selectedRarities, manualPrefs)
+		local out, seen = {}, {}
+		local function add(k)
+			if SurvivalBot.smartCaps[k] and not seen[k] then out[#out+1] = k; seen[k] = true end
+		end
+		if preset == "Manual" then
+			for _, k in ipairs(manualPrefs or {}) do add(k) end
+			return out
+		end
+		add("Shiny")
+		if preset == "Shiny" then return out end
+		if preset == "Rare" or preset == "Legendary" or preset == "Mythical" or preset == "HiddenPassive" then
+			-- Lush's known wild pool has no legendary/mythical. Manual mode is still available.
+			if mapId == "G1_1_Forest_1" and (preset == "Legendary" or preset == "Mythical") then add("Rare") else add(preset) end
+			return out
+		end
+		if mapId == "G1_1_Forest_1" then add("Rare"); return out end
+		for _, k in ipairs({"Rare","Legendary","Mythical"}) do
+			if selectedRarities and selectedRarities[k] == true then add(k) end
+		end
+		return out
+	end
+	function SurvivalBot.smartReadLevels(snap)
+		local levels, conflicts, evidence = {}, {}, {}
+		local function record(k, v, source)
+			if not k or type(v) ~= "number" or v ~= v or v < 0 or v > SurvivalBot.smartCaps[k] or v % 1 ~= 0 then return end
+			if levels[k] ~= nil and levels[k] ~= v then conflicts[k] = true end
+			levels[k] = v; evidence[k] = source
+		end
+		if type(snap) ~= "table" then return levels, evidence end
+		local roots = {snap}
+		if type(snap.Run) == "table" then roots[#roots+1] = snap.Run end
+		if type(snap.State) == "table" then roots[#roots+1] = snap.State end
+		for _, root in ipairs(roots) do
+			-- Only explicitly active/applied collections, not Vote.Options or focus selections.
+			for _, field in ipairs({"CardLevels","BoostLevels","CardStacks","ActiveCardLevels","ActiveBoostLevels","ActiveBoosts","AppliedBoosts","Boosts","ActiveCards","AppliedCards","PassiveBoosts","CardBoosts"}) do
+				local rows = root[field]
+				if type(rows) == "table" then
+					for id, row in pairs(rows) do
+						local k = SurvivalBot.smartCardKey(id)
+						local n
+						if type(row) == "table" then
+							for _, name in ipairs({"Kind","CardKind","CardId","Name","Title","Id"}) do
+								local rk = SurvivalBot.smartCardKey(row[name])
+								if rk ~= nil then
+									if k ~= nil and k ~= rk then conflicts[k] = true; conflicts[rk] = true end
+									k = k or rk
+								end
+							end
+							n = tonumber(row.CurrentLevel or row.Level or row.Stacks or row.StackCount)
+							local pct = tonumber(row.CurrentBoostPercent or row.BoostPercent)
+							if k and pct then
+								local converted = pct / SurvivalBot.smartPerLevel[k]
+								if n ~= nil and converted ~= n then conflicts[k] = true else n = converted end
+							end
+						elseif field == "CardLevels" or field == "BoostLevels" or field == "CardStacks" or field == "ActiveCardLevels" or field == "ActiveBoostLevels" then
+							n = tonumber(row)
+						end
+						record(k,n,field)
+					end
+				end
+			end
+		end
+		for k in pairs(conflicts) do levels[k] = nil; evidence[k] = nil end
+		return levels, evidence
+	end
+	function SurvivalBot.smartAllMaxed(goals, levels)
+		if type(goals) ~= "table" or #goals == 0 then return false end
+		for _, k in ipairs(goals) do
+			if levels[k] ~= SurvivalBot.smartCaps[k] then return false end
+		end
+		return true
+	end
+	function SurvivalBot.smartUnfinished(goals, levels)
+		local out = {}
+		for _, k in ipairs(goals or {}) do
+			if levels[k] ~= SurvivalBot.smartCaps[k] then out[#out+1] = k end
+		end
+		return out
+	end
+	function SurvivalBot.smartActive()
+		return LocalPlayer:GetAttribute("SurvivalSmartHunt") == true
+			and type(HealBot.isInActiveSurvivalRun) == "function" and HealBot.isInActiveSurvivalRun() == true
+	end
+	function SurvivalBot.smartRanking()
+		return SurvivalBot.smartActive() and SurvivalBot.smartPhase ~= "Grass"
+	end
+	function SurvivalBot.smartPreset(mapId)
+		local key = ({G1_1_Forest_1="SurvivalSmartRoute1",G1_2_Forest="SurvivalSmartRoute2",G1_3_Cave_Boss="SurvivalSmartRoute3"})[mapId]
+		return tostring(LocalPlayer:GetAttribute(key or "SurvivalSmartOtherRoute") or "Auto")
+	end
+	function SurvivalBot.smartGoalsForRoute(mapId)
+		local rarities = {}
+		if type(CatchBot.getActiveHuntTargets) == "function" then
+			local ok, targets = pcall(CatchBot.getActiveHuntTargets)
+			if ok and type(targets) == "table" then
+				for id in pairs(targets) do
+					local okR, rarity = pcall(CatchBot.speciesRarityForSmart, id)
+					if okR and type(rarity) == "string" then rarities[rarity] = true end
+				end
+			end
+		end
+		return SurvivalBot.smartGoalList(mapId,SurvivalBot.smartPreset(mapId),rarities,{
+			tostring(LocalPlayer:GetAttribute("SurvivalCardPref1") or "Shiny"),
+			tostring(LocalPlayer:GetAttribute("SurvivalCardPref2") or "Mythical"),
+			tostring(LocalPlayer:GetAttribute("SurvivalCardPref3") or "Legendary"),
+		})
+	end
+	function SurvivalBot.smartClear()
+		SurvivalBot.smartPhase = nil
+		SurvivalBot.smartGoals = nil
+		SurvivalBot.smartLevels = {}
+		SurvivalBot.smartGoalKey = nil
+		SurvivalBot.smartConfirmed = nil
+		SurvivalBot.smartAutoMaxKey = nil
+		SurvivalBot.smartRoute = nil
+		SurvivalBot.smartRunRank = nil
+		SurvivalBot.smartRunKey = nil
+		SurvivalBot.smartEnragedRoute = nil
+		SurvivalBot.smartEnragedCooldowns = nil
+		SurvivalBot.smartLastEnragedScan = nil
+		SurvivalBot.smartNoDataLogAt = nil
+	end
+
+	function SurvivalBot.smartUpdate(snap)
+		local active = SurvivalBot.smartActive()
+		local lbl = SurvivalBot.smartProgressLbl
+		if not active then
+			if lbl ~= nil then lbl.Text = if LocalPlayer:GetAttribute("SurvivalSmartHunt") == true then "Smart Hunt: waiting for Survival run" else "Smart Hunt: Off" end
+			SurvivalBot.smartClear()
+			return
+		end
+		local mapId = ArrivalRoute.findLocalMapId(LocalPlayer)
+		if type(mapId) ~= "string" or mapId == "" then return end
+		local root = if type(snap) == "table" and type(snap.Run) == "table" then snap.Run else snap
+		local rank = if type(root) == "table" then tonumber(root.Rank) else nil
+		local runId = if type(root) == "table" then root.RunId or root.SurvivalRunId else nil
+		if SurvivalBot.smartRoute ~= nil and SurvivalBot.smartRoute ~= mapId
+			or (rank ~= nil and SurvivalBot.smartRunRank ~= nil and rank < SurvivalBot.smartRunRank)
+			or (runId ~= nil and SurvivalBot.smartRunKey ~= nil and runId ~= SurvivalBot.smartRunKey) then
+			SurvivalBot.smartClear()
+		end
+		SurvivalBot.smartRoute = mapId
+		if rank ~= nil then SurvivalBot.smartRunRank = rank end
+		if runId ~= nil then SurvivalBot.smartRunKey = runId end
+		local goals = SurvivalBot.smartGoalsForRoute(mapId)
+		local goalKey = mapId .. "|" .. SurvivalBot.smartPreset(mapId) .. "|" .. table.concat(goals, ",")
+		if SurvivalBot.smartGoalKey ~= goalKey then
+			SurvivalBot.smartConfirmed = nil
+			SurvivalBot.smartAutoMaxKey = nil
+			SurvivalBot.smartGoalKey = goalKey
+		end
+		SurvivalBot.smartGoals = goals
+		local levels = SurvivalBot.smartReadLevels(snap)
+		SurvivalBot.smartLevels = levels
+		if SurvivalBot.smartAllMaxed(goals, levels) then SurvivalBot.smartAutoMaxKey = goalKey end
+		local old = SurvivalBot.smartPhase
+		local maxed = SurvivalBot.smartAutoMaxKey == goalKey or SurvivalBot.smartConfirmed == goalKey
+		SurvivalBot.smartPhase = if maxed then "Grass" else "Rank"
+		local bits = {}
+		for _, k in ipairs(goals) do
+			bits[#bits+1] = k .. " " .. tostring(levels[k] or "?") .. "/" .. tostring(SurvivalBot.smartCaps[k])
+		end
+		local progress = if #bits > 0 then table.concat(bits, " • ") else "Choose a capped boost in manual priorities"
+		if lbl ~= nil then
+			lbl.Text = (if maxed then "Smart Hunt: GRASS" else "Smart Hunt: RANK (Apex > Enraged > grass fallback)") .. "\n" .. progress
+				.. (if SurvivalBot.smartConfirmed == goalKey then " • Manually confirmed" elseif SurvivalBot.smartAutoMaxKey == goalKey then " • Max confirmed" else "")
+		end
+		if SurvivalBot.smartConfirmBtn ~= nil then
+			SurvivalBot.smartConfirmBtn.Text = if SurvivalBot.smartConfirmed == goalKey then "Undo manual max confirmation" else "Confirm maxed cards (this run only)"
+		end
+		if old ~= SurvivalBot.smartPhase then
+			Diag.log("INFO","SmartSurvival",SurvivalBot.smartPhase .. " | " .. progress)
+		end
+		if type(snap) == "table" and next(levels) == nil and (SurvivalBot.smartNoDataLogAt == nil or os.clock()-SurvivalBot.smartNoDataLogAt >= 45) then
+			SurvivalBot.smartNoDataLogAt = os.clock()
+			local names = {}
+			if type(root) == "table" then
+				for k in pairs(root) do if type(k) == "string" and #names < 35 then names[#names+1] = k end end
+			end
+			table.sort(names)
+			Diag.log("INFO","SmartSurvival","Card levels unverified; not assuming rank = cap. Run keys: " .. table.concat(names,", "))
+		end
+	end
+
+	function SurvivalBot.smartVotePrefs(isFocus)
+		if not SurvivalBot.smartActive() then return nil end
+		local mapId = ArrivalRoute.findLocalMapId(LocalPlayer)
+		if SurvivalBot.smartPreset(mapId) == "Manual" then return nil end
+		local prefs = SurvivalBot.smartUnfinished(SurvivalBot.smartGoals or SurvivalBot.smartGoalsForRoute(mapId), SurvivalBot.smartLevels or {})
+		if SurvivalBot.smartGoalKey ~= nil and (SurvivalBot.smartAutoMaxKey == SurvivalBot.smartGoalKey or SurvivalBot.smartConfirmed == SurvivalBot.smartGoalKey) then prefs = {} end
+		if not isFocus and LocalPlayer:GetAttribute("SurvivalSmartUtilityFallback") == true then
+			for _, k in ipairs({"Euphoria","PartyRevive","PartyHeal","PartyEnergy","Merchant","Activation"}) do prefs[#prefs+1] = k end
+		end
+		return prefs
+	end
+
 	local function buildVotePrefsList(isFocus)
+		local smartPrefs = SurvivalBot.smartVotePrefs(isFocus)
+		if smartPrefs ~= nil then return smartPrefs end
 		if isFocus then
 			return {
 				tostring(LocalPlayer:GetAttribute("SurvivalFocusPref") or "Shiny"),
@@ -28714,21 +29035,38 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		return prefs
 	end
 
+	-- Exact goal identities for route-filter mode; old manual prefs are preserved.
+	function SurvivalBot.smartOptionMatches(opt, key)
+		if type(opt) ~= "table" then return false end
+		if not SurvivalBot.smartCaps[key] then return optionMatchesPref(opt, key) end
+		local matched
+		for _, field in ipairs({"Kind","CardKind","CardId","Id","Title","Name","Label","DisplayName"}) do
+			local k = SurvivalBot.smartCardKey(opt[field])
+			if k ~= nil then
+				if matched ~= nil and matched ~= k then return false end
+				matched = k
+			end
+		end
+		return matched == key
+	end
+
 	local function pickBestVoteOption(options)
 		if typeof(options) ~= "table" or #options == 0 then
 			return nil
 		end
-		local prefs = buildVotePrefsList(false)
+		local strict = SurvivalBot.smartVotePrefs(false)
+		local prefs = strict or buildVotePrefsList(false)
 		for _, pKey in prefs do
 			for _, opt in options do
 				if typeof(opt) == "table" then
 					local cid = opt.CardId or opt.Id
-					if typeof(cid) == "string" and cid ~= "" and optionMatchesPref(opt, pKey) then
+					if typeof(cid) == "string" and cid ~= "" and ((strict ~= nil and SurvivalBot.smartOptionMatches(opt, pKey)) or (strict == nil and optionMatchesPref(opt, pKey))) then
 						return opt, cid
 					end
 				end
 			end
 		end
+		if strict ~= nil then return nil, nil end
 		local first = options[1]
 		local fId = if typeof(first) == "table" then (first.CardId or first.Id) else nil
 		if typeof(fId) == "string" and fId ~= "" then
@@ -28741,23 +29079,19 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		if typeof(options) ~= "table" or #options == 0 then
 			return nil, nil
 		end
-		local prefs = {
-			tostring(LocalPlayer:GetAttribute("SurvivalFocusPref") or "Shiny"),
-			"Shiny",
-			"Mythical",
-			"Legendary",
-			"Rare",
-		}
+		local strict = SurvivalBot.smartVotePrefs(true)
+		local prefs = strict or buildVotePrefsList(true)
 		for _, pKey in prefs do
 			for _, opt in options do
 				if typeof(opt) == "table" then
 					local cid = opt.CardId or opt.Id
-					if typeof(cid) == "string" and cid ~= "" and optionMatchesPref(opt, pKey) then
+					if typeof(cid) == "string" and cid ~= "" and ((strict ~= nil and SurvivalBot.smartOptionMatches(opt, pKey)) or (strict == nil and optionMatchesPref(opt, pKey))) then
 						return opt, cid
 					end
 				end
 			end
 		end
+		if strict ~= nil then return nil, nil end
 		local first = options[1]
 		local fId = if typeof(first) == "table" then (first.CardId or first.Id) else nil
 		if typeof(fId) == "string" and fId ~= "" then
@@ -28884,7 +29218,11 @@ Diag.runProtected("Boot:SurvivalBot", function()
 			return false
 		end
 		local now = os.clock()
-		local prefs = getVotePrefsList(isFocus)
+		-- Strict presets use a verified offered-card identity only; no generic UI guess.
+		local strict = SurvivalBot.smartVotePrefs(isFocus)
+		local strictKey = if strict ~= nil then SurvivalBot.smartCardKey(hintLabel) else nil
+		if strict ~= nil and (vote == nil or strictKey == nil or not table.find(strict, strictKey)) then return false end
+		local prefs = strict or getVotePrefsList(isFocus)
 
 		-- Step 1: Look for already-open selectable card option buttons (never gated by battle state!)
 		local bestBtn = nil
@@ -28905,6 +29243,11 @@ Diag.runProtected("Boot:SurvivalBot", function()
 
 						if inSurvCtx then
 							local sc = scoreCardButtonText(rawTxt, d.Name, prefs, hintLabel)
+							if strict ~= nil then
+								local textKey = SurvivalBot.smartCardKey(rawTxt)
+								local nameKey = SurvivalBot.smartCardKey(d.Name)
+								sc = if textKey == strictKey or (textKey == nil and nameKey == strictKey) then 1000 else -1
+							end
 							if sc >= 0 then
 								table.insert(fallbackCardBtns, { btn = d, text = rawTxt, score = sc })
 								if sc > bestScore then
@@ -28965,6 +29308,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 	end
 
 	local function tryHandleVote(runSnap)
+		if SurvivalBot.smartActive() then SurvivalBot.smartUpdate(runSnap) end
 		local now = os.clock()
 		local vote, opts = getPendingVote(runSnap)
 		if vote == nil then
@@ -29004,13 +29348,27 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		else
 			pickedOpt, cardId = pickBestVoteOption(opts)
 		end
+		if pickedOpt == nil and SurvivalBot.smartVotePrefs(isFocus) ~= nil then
+			setSurvStatus("Smart cards: no matching goal offered (choose manually or enable utility fallback)")
+			return false
+		end
 		local hintLabel = if typeof(pickedOpt) == "table" then tostring(pickedOpt.Title or pickedOpt.Name or pickedOpt.Kind or "") else nil
+		local strictHintPrefs = SurvivalBot.smartVotePrefs(isFocus)
+		if strictHintPrefs ~= nil and type(pickedOpt) == "table" then
+			for _, key in ipairs(strictHintPrefs) do
+				if SurvivalBot.smartCaps[key] and SurvivalBot.smartOptionMatches(pickedOpt, key) then hintLabel = key; break end
+			end
+		end
 
 		-- Allow UI fallback when not completed OR if remote vote succeeded >3.5s ago and this vote is still stuck open
 		local isCompleted = (pullKey ~= nil and voteCompletedPulls[pullKey] == true)
 		local stuckAfterAccept = (isCompleted and lastVoteAcceptedAt > 0 and (now - lastVoteAcceptedAt) >= 3.5)
 		if not isCompleted or stuckAfterAccept then
-			tryOpenAndClickSurvivalCardUi(vote, hintLabel, isFocus)
+			local strict = SurvivalBot.smartVotePrefs(isFocus)
+			local prior = if pullKey ~= nil then voteRetryState[pullKey] else nil
+			if strict == nil or voteReqNode == nil or stuckAfterAccept or (prior ~= nil and prior.inFlight ~= true and prior.tries >= 2) then
+				tryOpenAndClickSurvivalCardUi(vote, hintLabel, isFocus)
+			end
 		end
 		-- If same pullKey stays stuck open >= 20s after remote accept, release lock for one clean retry
 		if isCompleted and lastVoteAcceptedAt > 0 and (now - lastVoteAcceptedAt) >= 20.0 then
@@ -29941,6 +30299,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 					readySinceAt = 0
 					lastLobbyUiClickAt = 0
 					SurvivalBot.lastPartySnapshot = nil
+					SurvivalBot.lastRunSnapshot = nil
+					SurvivalBot.smartClear()
 					lastSummaryTryAt = 0
 					SurvivalBot.summaryClickTries = 0
 					SurvivalBot.revivalFirstSeenAt = 0
@@ -29973,7 +30333,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 				local wantVoteOrFocus = (LocalPlayer:GetAttribute("SurvivalAutoVoteCard") == true) or (LocalPlayer:GetAttribute("SurvivalAutoFocus") == true)
 
 				-- 0) Periodically refresh live snapshots (including DURING battle for card votes, and after dying for requeue!)
-				local statePollInterval = if inSurvival and wantVoteOrFocus then 2.5 elseif wantAutoJoin then 4.5 else 0
+				local statePollInterval = if inSurvival and (wantVoteOrFocus or SurvivalBot.smartActive()) then 2.5 elseif wantAutoJoin then 4.5 else 0
 				if stateReqNode ~= nil and statePollInterval > 0 and (SurvivalBot.lastRunSnapshot == nil or now - lastStatePollAt >= statePollInterval) then
 					lastStatePollAt = now
 					local okR, rSnap = pcall(function()
@@ -29999,6 +30359,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 					end
 				end
 
+				SurvivalBot.smartUpdate(SurvivalBot.lastRunSnapshot)
 				-- Re-evaluate after party polling so an already-open lobby wins over queued tasks.
 				SurvivalBot.updateLobbyReservation(wantAutoJoin, wantAutoReady, inSurvival, mapId)
 
@@ -37713,7 +38074,7 @@ handleBattleWindow = function(session, window)
 		pcall(CatchBot.observeGrassProbeBattle, session, window, initialView)
 	end
 	local chestActivelyRunning = chestLoopBusy or chestManualBusy
-	local chestEscapeControl = isChestAutoEscape() and not (inSurvRunInit and LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and (chestActivelyRunning or (isAutoCollectChests() and not isAutoDefeatActive() and not isAnyCatchBotActive() and not isAutoFightApex() and not Diag.isAutoFightBosses() and not isAutoStorylineActive() and not Diag.isMaterialFarmEnabled()))
+	local chestEscapeControl = isChestAutoEscape() and not (inSurvRunInit and (LocalPlayer:GetAttribute("SurvivalAutoJoin") == true or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true)) and (chestActivelyRunning or (isAutoCollectChests() and not isAutoDefeatActive() and not isAnyCatchBotActive() and not isAutoFightApex() and not Diag.isAutoFightBosses() and not isAutoStorylineActive() and not Diag.isMaterialFarmEnabled()))
 	local apexFightControl = isWild and (isAutoFightApex() or isAutoDefeatActive()) and not chestEscapeControl and isCurrentApexBattle(window, initialView, session)
 	local npcControl = (isAutoDefeatActive() or (Diag.isAutoFightBosses() and Diag.bossBusy == true)) and not isWild
 	local matFarmActive = (Diag.materialFarmBusy == true)
@@ -37777,7 +38138,7 @@ handleBattleWindow = function(session, window)
 		isWild = isSessionWildBattle(session, curView)
 		local inSurvRunNow = (type(HealBot.isInActiveSurvivalRun) == "function" and HealBot.isInActiveSurvivalRun() == true)
 		chestActivelyRunning = chestLoopBusy or chestManualBusy
-		chestEscapeControl = isChestAutoEscape() and not (inSurvRunNow and LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and (chestActivelyRunning or (isAutoCollectChests() and not isAutoDefeatActive() and not isAnyCatchBotActive() and not isAutoFightApex() and not Diag.isAutoFightBosses() and not isAutoStorylineActive() and not Diag.isMaterialFarmEnabled()))
+		chestEscapeControl = isChestAutoEscape() and not (inSurvRunNow and (LocalPlayer:GetAttribute("SurvivalAutoJoin") == true or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true)) and (chestActivelyRunning or (isAutoCollectChests() and not isAutoDefeatActive() and not isAnyCatchBotActive() and not isAutoFightApex() and not Diag.isAutoFightBosses() and not isAutoStorylineActive() and not Diag.isMaterialFarmEnabled()))
 		apexFightControl = isWild and (isAutoFightApex() or isAutoDefeatActive()) and not chestEscapeControl and isCurrentApexBattle(window, curView, session)
 		npcControl = (isAutoDefeatActive() or (Diag.isAutoFightBosses() and Diag.bossBusy == true)) and not isWild
 		matFarmActive = (Diag.materialFarmBusy == true)
@@ -38421,6 +38782,12 @@ end))
 
 -- Refresh header / re-evaluate held wild battle windows when config changes
 local attrWatchKeys = {
+	"SurvivalSmartHunt",
+	"SurvivalSmartRoute1",
+	"SurvivalSmartRoute2",
+	"SurvivalSmartRoute3",
+	"SurvivalSmartOtherRoute",
+	"SurvivalSmartUtilityFallback",
 	"PriorityOrder",
 	"AutoDefeatActive",
 	"AutoDefeatLoop",
@@ -40246,7 +40613,7 @@ do
 		if not isAutoFightApex() then
 			return nil
 		end
-		if StoryBot ~= nil and type(StoryBot.getActiveQuestApexHold) == "function" and StoryBot.getActiveQuestApexHold(false) ~= nil then
+		if not (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive()) and StoryBot ~= nil and type(StoryBot.getActiveQuestApexHold) == "function" and StoryBot.getActiveQuestApexHold(false) ~= nil then
 			return nil
 		end
 		local now = os.clock()
@@ -40278,7 +40645,7 @@ do
 				continue
 			end
 			local npcKey = "Apex:" .. sid
-			if enabledNpcIds[npcKey] ~= true then
+			if enabledNpcIds[npcKey] ~= true and not (type(SurvivalBot.smartRanking) == "function" and SurvivalBot.smartRanking() and enabledNpcIds[npcKey] ~= false) then
 				continue
 			end
 			if THEME ~= nil and THEME._v5 ~= nil and type(THEME._v5.isNpcSkipped) == "function" and THEME._v5.isNpcSkipped(npcKey, now) then
@@ -40573,6 +40940,7 @@ function HealBot.isSurvivalRouteLocked()
 	end
 	return (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false)
 		or (LocalPlayer:GetAttribute("SurvivalAutoJoin") == true)
+		or (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive())
 end
 
 function HealBot.getRouteTreeStatusText()
@@ -40738,7 +41106,7 @@ function HealBot.travelToMapSafeAsync(targetMap, allowContinueFn, settleSec)
 		return true
 	end
 	if targetMap ~= curMapNow
-		and (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true)
+		and (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true)
 		and type(HealBot.isInActiveSurvivalRun) == "function"
 		and HealBot.isInActiveSurvivalRun() then
 		Diag.log("INFO", "SurvivalLock", "Blocked cross-route travel to " .. tostring(targetMap) .. " to protect active Survival run")
@@ -50354,7 +50722,7 @@ local function runAutoDefeatLoop()
 					defeatWaitingCooldown = false
 					setStatus("Paused for Auto Heal...")
 				elseif npcBlocker == "survival" then
-					setStatus("Paused: Survival lobby starting...")
+					setStatus("Paused: Survival priority (lobby or Smart Hunt)")
 				elseif npcBlocker == "shiny" then
 					setStatus("Paused: Shiny Snipe active...")
 				elseif npcBlocker == "boss" then
@@ -50982,6 +51350,7 @@ Diag.stateSnapshotProvider = function()
 	local lines = {
 		string.format("Version: %s | Map: %s | inBattle=%s canResume=%s", tostring(Diag.version or "?"), tostring(mapId), tostring(inBattle), tostring(okRes and canRes)),
 		string.format("Controls: DLG=%s VIC=%s EVO=%s | inSurv=%s inParty=%s", tostring(GameplayControls.isHeldFor(GameplayControls.DIALOG)), tostring(GameplayControls.isHeldFor(GameplayControls.VICTORY)), tostring(GameplayControls.isHeldFor(GameplayControls.EVOLUTION)), tostring(inSurv), tostring(inParty)),
+		string.format("Smart Survival: %s", tostring(SurvivalBot.smartPhase or "Off")),
 		string.format("Loops: Defeat=%s(waitCd=%s,allAreas=%s) Boss=%s Catch=%s(Grass=%s,Roam=%s,Apex=%s,Hop=%s) Chest=%s SurvJoin=%s SurvLock=%s DeclRev=%s AdvRoute=%s Merch=%s", tostring(isAutoDefeatActive()), tostring(defeatWaitingCooldown), tostring(LocalPlayer:GetAttribute("AutoDefeatAllAreas") == true), tostring(Diag.isAutoFightBosses()), tostring(isAutoCatchActive()), tostring(isAutoFarmGrass()), tostring(isAutoOverworldHunt()), tostring(isAutoFightApex()), tostring(LocalPlayer:GetAttribute("AutoHopRoutes") == true), tostring(isAutoCollectChests()), tostring(LocalPlayer:GetAttribute("SurvivalAutoJoin") == true), tostring(LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false), tostring(LocalPlayer:GetAttribute("SurvivalAutoDeclineRevive") == true), tostring(LocalPlayer:GetAttribute("SurvivalAdvanceRouteOnEnd") == true), tostring(LocalPlayer:GetAttribute("MerchantAutoBuy") == true)),
 		string.format("Party: %s | Heal=%s(scope=%s,busy=%s) | ReadyNPCs=%d | ReadyChests=%d(route=%d)", hpTxt, tostring(isAutoHealEnabled()), tostring(HealBot.getScope()), tostring(HealBot.isHealingNow), readyNpcs, readyChests, liveReadyChests),
 		string.format("Prio: %s | Winner=%s | BossReady=%s ApexReady=%s StoryWork=%s ChestWork=%s", prioCsv, prioWin, tostring(bossReadySnap), tostring(apexReadySnap), tostring(StoryBot.hasActiveWork == true), tostring(ChestBot.hasReadyWork == true)),
@@ -51216,7 +51585,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 		local skippedSurvLock = false
 		local skippedRemoteChest = false
 		local curMapForChest = ArrivalRoute.findLocalMapId(LocalPlayer)
-		local inSurvLockedChest = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and (type(HealBot.isInActiveSurvivalRun) == "function") and HealBot.isInActiveSurvivalRun()
+		local inSurvLockedChest = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true) and (type(HealBot.isInActiveSurvivalRun) == "function") and HealBot.isInActiveSurvivalRun()
 		local allowAllChestAreas = (LocalPlayer:GetAttribute("WorldMultiRouteEnabled") ~= false) and (LocalPlayer:GetAttribute("ChestAllAreas") == true)
 		local allowChestRouteHop = (LocalPlayer:GetAttribute("ChestRouteHop") == true) or allowAllChestAreas
 		for _, entry in list do
@@ -51558,7 +51927,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 				if not isAliveRun() then
 					break
 				end
-				local inSurvLockedChest = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and (type(HealBot.isInActiveSurvivalRun) == "function") and HealBot.isInActiveSurvivalRun()
+				local inSurvLockedChest = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true) and (type(HealBot.isInActiveSurvivalRun) == "function") and HealBot.isInActiveSurvivalRun()
 				local isRemoteChest = ChestBot.isRemoteRouteChest(entry, curMapSweep)
 				local routeDisabled = isRemoteChest and type(CatchBot.isRouteEnabledInWorld) == "function" and entry.routeId ~= nil and not CatchBot.isRouteEnabledInWorld(entry.routeId)
 				if entry.ready and entry.allowed and not entry.routeLocked
@@ -51617,7 +51986,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 				end
 				local p1Busy = (chestYield and chestBlocker == "heal") or HealBot.isHealingNow
 				local p2Busy = chestYield and (chestBlocker ~= "heal")
-				if chestBlocker == "survival" then ChestBot.setStatus("Paused: Survival lobby starting...") end
+				if chestBlocker == "survival" then ChestBot.setStatus("Paused: Survival priority (lobby or Smart Hunt)") end
 				local activeSess = ClientBattleSession.current()
 				if chestLoopBusy == false and (p1Busy or p2Busy) then
 					ChestBot.hasReadyWork = false
@@ -51840,7 +52209,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 			local wantBosses = if opts.wantBosses ~= nil then (opts.wantBosses == true) else (LocalPlayer:GetAttribute("CraftFarmBosses") == true)
 			local wantWilds = if opts.wantWilds ~= nil then (opts.wantWilds == true) else (LocalPlayer:GetAttribute("CraftFarmWilds") ~= false)
 			local prioNight = LocalPlayer:GetAttribute("ApexPrioritizeNight") ~= false
-			local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true)
+			local inSurvLocked = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true)
 				and (type(HealBot.isInActiveSurvivalRun) == "function")
 				and HealBot.isInActiveSurvivalRun()
 
@@ -52871,6 +53240,108 @@ Diag.runProtected("Boot:WorldRunners", function()
 		anchoredSince = nil
 	end
 
+	-- Enraged rank targets are isolated from the normal catchable-roam scanner.
+	-- A positive enraged marker is required; generic uncatchable/unknown is not sufficient.
+	function SurvivalBot.isVerifiedEnraged(model, fm)
+		if model == nil or model.Parent == nil or not model:IsA("Model") then return false end
+		if type(fm) ~= "table" then fm = {} end
+		local function attr(key) return model:GetAttribute(key) end
+		if fm.IsApex == true or attr("IsApex") == true
+			or (type(fm.ApexSpawnId) == "string" and fm.ApexSpawnId ~= "")
+			or (type(attr("ApexSpawnId")) == "string" and attr("ApexSpawnId") ~= "")
+			or fm.IsBoss == true or attr("IsBoss") == true
+			or fm.OverworldState == "Defeated" or attr("OverworldState") == "Defeated"
+			or CatchBot.isOwnedOrNonWildEleon(nil, fm, model) then return false end
+		for _, key in ipairs({"Enraged","IsEnraged","IsEnragedPack","EnragedPack"}) do
+			if fm[key] == true or attr(key) == true then return true end
+		end
+		for _, value in ipairs({fm.EnragedDisplayName or "", attr("EnragedDisplayName") or ""}) do
+			if type(value) == "string" and value:match("%S") then return true end
+		end
+		local label = model:FindFirstChild("EnragedName", true)
+		if label ~= nil and (not label:IsA("GuiObject") or label.Visible)
+			and (not label:IsA("LayerCollector") or label.Enabled)
+			and fm.Enraged ~= false and attr("Enraged") ~= false then
+			return true
+		end
+		if CollectionService ~= nil then
+			for _, tag in ipairs({"Enraged","EnragedEleon","EnragedPack"}) do
+				if CollectionService:HasTag(model, tag) then return true end
+			end
+		end
+		return false
+	end
+
+	function SurvivalBot.tryRankEnraged(mapId, mapModel, hrp, hum)
+		if type(SurvivalBot.smartRanking) ~= "function" or not SurvivalBot.smartRanking() or mapModel == nil or hrp == nil or hum == nil then return false end
+		if SurvivalBot.smartEnragedRoute ~= mapId then
+			SurvivalBot.smartEnragedRoute = mapId
+			SurvivalBot.smartEnragedCooldowns = {}
+		end
+		local blocked = SurvivalBot.smartEnragedCooldowns
+		local now = os.clock()
+		if SurvivalBot.smartLastEnragedScan and now - SurvivalBot.smartLastEnragedScan < 0.6 then return false end
+		SurvivalBot.smartLastEnragedScan = now
+		local folder = workspace:FindFirstChild("WorldEleons")
+		if folder == nil then return false end
+		local target, tgtFm, closest, seen = nil, nil, math.huge, {}
+		local danger = SafetyNav.collectNpcDangerZones(false)
+		local function consider(model, fm)
+			if model == nil or seen[model] then return end
+			seen[model] = true
+			if not SurvivalBot.isVerifiedEnraged(model, fm) then return end
+			local key = model:GetAttribute("EntityId") or model
+			if (blocked[key] or 0) > now then return end
+			local pos = SafetyNav.positionOfInstance(model)
+			if pos == nil or not SafetyNav.isPointInsideModel(mapModel, pos, 35)
+				or not SafetyNav.evaluatePointSafety(pos, danger, 4, 4) then return end
+			local dist = (pos-hrp.Position).Magnitude
+			if dist < closest then target, tgtFm, closest = model, fm, dist end
+		end
+		if ClientWEM ~= nil and type(ClientWEM.getEntitiesWithTag) == "function" then
+			for _, entity in ClientWEM.getEntitiesWithTag("OverworldEleon") do
+				consider(CatchBot.findWorldEleonModel(entity.id), CatchBot.readRoamFastMap(entity))
+			end
+		end
+		for _, model in folder:GetChildren() do consider(model, nil) end
+		if target == nil then return false end
+		local key = target:GetAttribute("EntityId") or target
+		local function allowed()
+			return isAliveRun() and SurvivalBot.smartRanking() and CatchBot.manualPauseActive ~= true
+				and not Diag.isHubPaused() and ClientBattleSession.current() == nil
+				and (THEME._v5.priority == nil or not THEME._v5.priority.shouldYield("catch"))
+				and not HealBot.isHealingNow and not HealBot.isWarpHealingNow
+				and ArrivalRoute.findLocalMapId(LocalPlayer) == mapId
+				and SurvivalBot.isVerifiedEnraged(target, tgtFm)
+		end
+		if not allowed() then return false end
+		local pos = SafetyNav.positionOfInstance(target)
+		if pos == nil then return false end
+		CatchBot.setStatus("Smart Survival: ranking with verified Enraged " .. target.Name)
+		if closest > 12 then
+			local gy, hasFloor = SafetyNav.findGroundY(pos.X, pos.Y, pos.Z)
+			if not hasFloor or math.abs(gy-pos.Y) > 6 then gy = pos.Y + 2.5 end
+			local dst = Vector3.new(pos.X, gy, pos.Z)
+			moveCharacterSafeHop(CFrame.lookAt(dst, dst+Vector3.new(0,0,1)), allowed)
+			task.wait(0.12)
+		end
+		local started = os.clock()
+		while os.clock() - started < 1.6 and allowed() do
+			local livePos = SafetyNav.positionOfInstance(target)
+			if livePos == nil or not SafetyNav.isPointInsideModel(mapModel, livePos, 35) then break end
+			local touch = target:FindFirstChild("Hitbox",true) or target.PrimaryPart or target:FindFirstChildWhichIsA("BasePart",true)
+			if touch ~= nil and (hrp.Position-livePos).Magnitude <= 18 then
+				SafetyNav.touchPartOnce(hrp,touch)
+			end
+			local delta = Vector3.new(livePos.X-hrp.Position.X,0,livePos.Z-hrp.Position.Z)
+			if delta.Magnitude > 0.8 then SafetyNav.setMoveDir(delta,"catch") end
+			task.wait(0.1)
+		end
+		SafetyNav.setMoveDir(nil,"catch")
+		blocked[key] = os.clock() + (if ClientBattleSession.current() ~= nil then 20 else 12)
+		return true
+	end
+
 	task.spawn(function()
 		local roamBlockedUntil = CatchBot.roamBlockedUntil
 		local lastRoamMapId = nil
@@ -52913,7 +53384,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 						_, blocker = PrioK.shouldYield(probeKey)
 					end
 					if blocker == "survival" then
-						CatchBot.setStatus("Paused: Survival lobby starting...")
+						CatchBot.setStatus("Paused: Survival priority (lobby or Smart Hunt)")
 					elseif HealBot.isHealingNow or blocker == "heal" then
 						CatchBot.setStatus("Paused for Priority 1 Auto Heal...")
 					elseif isAutoFarmGrass() or isAutoOverworldHunt() or isAutoFightApex() then
@@ -53043,10 +53514,10 @@ Diag.runProtected("Boot:WorldRunners", function()
 				end
 				local wantReturnHome = (configuredArea ~= "" and configuredArea ~= "Auto") or (LocalPlayer:GetAttribute("CatchAutoReturnHome") ~= false)
 				local hasSelectedRouteJump = isAutoFarmGrass() and (configuredArea == "" or configuredArea == "Auto") and typeof(selectedPatchRoute) == "string" and selectedPatchRoute ~= "" and selectedPatchRoute ~= mapId
-				local inSurvLockedCatch = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and (type(HealBot.isInActiveSurvivalRun) == "function") and HealBot.isInActiveSurvivalRun()
+				local inSurvLockedCatch = (LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true or LocalPlayer:GetAttribute("SurvivalSmartHunt") == true) and (type(HealBot.isInActiveSurvivalRun) == "function") and HealBot.isInActiveSurvivalRun()
 				-- V10.0.25: Auto-Hunt Unowned Pedia route steering (Common -> Rare -> Legendary -> Mythical; respects Survival lock!)
 				local activePediaPlan = nil
-				if LocalPlayer:GetAttribute("CatchPediaAutoHunt") == true and type(CatchBot.computePediaHuntPlan) == "function" then
+				if not (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive()) and LocalPlayer:GetAttribute("CatchPediaAutoHunt") == true and type(CatchBot.computePediaHuntPlan) == "function" then
 					activePediaPlan = CatchBot.computePediaHuntPlan(mapId, false)
 					if type(CatchBot.refreshPediaHunterUi) == "function" then
 						pcall(CatchBot.refreshPediaHunterUi)
@@ -53113,7 +53584,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 				-- Priority 1A: Eligible Apex Fighter (respects user's relative rank between Apex & Shiny Snipe!)
 				local apexBeatsShiny = (not canRunShiny) or (PrioK ~= nil and PrioK.getRank("apex") < PrioK.getRank("shiny"))
 				local huntedSomething = false
-				local activeQuestApexHold = if StoryBot ~= nil and type(StoryBot.getActiveQuestApexHold) == "function"
+				local activeQuestApexHold = if not (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive()) and StoryBot ~= nil and type(StoryBot.getActiveQuestApexHold) == "function"
 					then StoryBot.getActiveQuestApexHold(false)
 					else nil
 				local activeNightHold = if isAutoFightApex() and type(CatchBot.getPendingNightApexHold) == "function"
@@ -53315,6 +53786,14 @@ Diag.runProtected("Boot:WorldRunners", function()
 					SafetyNav.setMoveDir(nil, "catch")
 					CatchBot.setStatus("Apex Hunt: Waiting for Night Apex [APEX] " .. tostring(activeNightHold.species) .. " (" .. tostring(activeNightHold.reason) .. ")...")
 					task.wait(0.6)
+				end
+
+				-- Smart Survival ranks with verified enraged roamers only when no eligible Apex was handled.
+				if not huntedSomething and canRunCatch and type(SurvivalBot.smartRanking) == "function" and SurvivalBot.smartRanking() then
+					huntedSomething = SurvivalBot.tryRankEnraged(mapId, mapModel, hrp, hum)
+					if not huntedSomething then
+						CatchBot.setStatus("Smart Survival: no ready Apex/Enraged; grass rank fallback")
+					end
 				end
 
 				-- Priority 1B: Overworld Roaming Hunter (catchable non-Apex Eleons only!)
@@ -53567,6 +54046,14 @@ Diag.runProtected("Boot:WorldRunners", function()
 					end
 
 					local allowedPatches, orderedPatches = CatchBot.getAllowedPatchFilter(mapId)
+					if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() and SurvivalBot.smartPhase == "Grass" then
+						local selected = CatchBot.getActiveHuntTargets()
+						if #orderedPatches == 0 or selected == nil or next(selected) == nil then
+							SafetyNav.setMoveDir(nil, "catch")
+							CatchBot.setStatus("Smart Survival: select local grass patches and shiny species")
+							return
+						end
+					end
 					local preferredPatchId = nil
 					if #orderedPatches > 0 then
 						if patchRotateIdx < 1 or patchRotateIdx > #orderedPatches then
