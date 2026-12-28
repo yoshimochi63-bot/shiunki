@@ -133,6 +133,8 @@ initAttr("ApexPrioritizeNight", true)
 initAttr("ApexNightWaitSec", 120)
 initAttr("AutoFightBosses", false)
 initAttr("OverworldFilterRareShiny", false)
+initAttr("OverworldShinyOnly", false)
+initAttr("OverworldVerifiedOnly", false)
 initAttr("ChestFilterBasic", true)
 initAttr("ChestFilterMega", true)
 initAttr("ChestFilterSkillbook", true)
@@ -393,6 +395,8 @@ pcall(function()
 			ApexNightWaitSec = "number",
 			AutoFightBosses = "boolean",
 			OverworldFilterRareShiny = "boolean",
+			OverworldShinyOnly = "boolean",
+			OverworldVerifiedOnly = "boolean",
 			ChestFilterBasic = "boolean",
 			ChestFilterMega = "boolean",
 			ChestFilterSkillbook = "boolean",
@@ -649,6 +653,8 @@ do
 		ApexPrioritizeNight = "boolean",
 		ApexNightWaitSec = "number",
 		OverworldFilterRareShiny = "boolean",
+		OverworldShinyOnly = "boolean",
+		OverworldVerifiedOnly = "boolean",
 		ChestFilterBasic = "boolean",
 		ChestFilterMega = "boolean",
 		ChestFilterSkillbook = "boolean",
@@ -995,6 +1001,16 @@ end
 
 local function isAnyCatchBotActive()
 	return isAutoCatchActive()
+end
+
+function CatchBot.syncHuntMasterFromToggles(changedAttr)
+	local anyHunt = LocalPlayer:GetAttribute("AutoFarmGrass") == true
+		or LocalPlayer:GetAttribute("AutoOverworldHunt") == true
+		or LocalPlayer:GetAttribute("AutoFightApex") == true
+	if LocalPlayer:GetAttribute(changedAttr) == true or not anyHunt then
+		LocalPlayer:SetAttribute("AutoCatchActive", anyHunt)
+	end
+	if not anyHunt then CatchBot._lastRoamApproach = nil end
 end
 
 local function getBattleSpeed()
@@ -11309,7 +11325,7 @@ do
 		"CatchPlateOrder", "AutoDismissCatchSwap", "CatchSkipAction", "CatchPauseOnGood", "CatchPauseTrigger", "CatchPauseHiddenPassive", "CatchPauseAutoResume",
 		"CatchFarmArea", "CatchSelectedPatchesJson", "CatchHuntMode", "CatchHuntTargetsJson", "CatchSinglePatchMode", "CatchRotatePatches", "CatchAutoReturnHome",
 		"AutoFarmGrass", "AutoOverworldHunt", "AutoFightApex", "ApexPrioritizeNight", "ApexNightWaitSec", "AutoFightBosses",
-		"OverworldFilterRareShiny",
+		"OverworldFilterRareShiny", "OverworldShinyOnly", "OverworldVerifiedOnly",
 		"ChestFilterBasic", "ChestFilterMega", "ChestFilterSkillbook", "ChestAutoEscape", "ChestHideLocked", "ChestAllAreas", "ChestRouteHop", "WorldMultiRouteEnabled", "WorldDisabledRoutesJson",
 		"LowMemoryMode", "UltraRamStripPbr", "SkipPreloadVfx", "HighMemoryAlertMb", "AutoRejoinHighRam", "AutoRejoinPrivateServerSafe", "AutoRejoinTimerMin", "AntiAfkEnabled",
 		"MiscSelectedPotion", "MiscPotionTarget",
@@ -11673,6 +11689,8 @@ do
 			ApexNightWaitSec = 120,
 			AutoFightBosses = false,
 			OverworldFilterRareShiny = false,
+			OverworldShinyOnly = false,
+			OverworldVerifiedOnly = false,
 			ChestFilterBasic = true,
 			ChestFilterMega = true,
 			ChestFilterSkillbook = true,
@@ -11871,6 +11889,8 @@ do
 		ApexPrioritizeNight = "boolean",
 		ApexNightWaitSec = "number",
 		OverworldFilterRareShiny = "boolean",
+		OverworldShinyOnly = "boolean",
+		OverworldVerifiedOnly = "boolean",
 		ChestFilterBasic = "boolean",
 		ChestFilterMega = "boolean",
 		ChestFilterSkillbook = "boolean",
@@ -14536,9 +14556,7 @@ setFont(THEME._ui.emptyLabel, Enum.FontWeight.Medium)
 -- V10.0.9: Apex Fighting & Night Apex Priority Settings live directly on Defeat NPCs right below the Trainer/Boss/Apex list!
 local npcApexCard = makeSectionCard(npcPageScroll, 3, "overworld", "Apex Settings")
 V5.refreshApexRow = createToggleRow(npcApexCard, "npc", "Auto Fight Apex (Eligible Only)", "Challenges & fights Apexes only when awake, level & quest unlocked", "AutoFightApex", function()
-	if LocalPlayer:GetAttribute("AutoFightApex") == true and not isAutoCatchActive() then
-		LocalPlayer:SetAttribute("AutoCatchActive", true)
-	end
+	CatchBot.syncHuntMasterFromToggles("AutoFightApex")
 	if type(CatchBot.syncUiState) == "function" then
 		CatchBot.syncUiState()
 	end
@@ -16451,17 +16469,18 @@ table.insert(dashboardRefreshers, makePriorityRow(
 	"Overworld Shiny Sniper",
 	function()
 		if isAutoOverworldHunt() then
-			return "Interrupts lower priorities the instant a route Shiny spawns"
+			if LocalPlayer:GetAttribute("OverworldShinyOnly") == true then
+				return "Shiny-only roaming ON • prioritizes catchable shinies"
+			end
+			return "Roam hunt ON • Shiny Roamers Only filter OFF"
 		end
-		return "Passive Shiny alerts ON • enable to auto-snipe roam Shinies"
+		return "Passive Shiny alerts ON • enable Roam Hunter to approach"
 	end,
 	nil,
 	function()
 		local nextOn = not isAutoOverworldHunt()
 		LocalPlayer:SetAttribute("AutoOverworldHunt", nextOn)
-		if nextOn then
-			LocalPlayer:SetAttribute("AutoCatchActive", true)
-		end
+		CatchBot.syncHuntMasterFromToggles("AutoOverworldHunt")
 		CatchBot.syncUiState()
 		refreshFooterBadge()
 	end,
@@ -16516,9 +16535,7 @@ table.insert(dashboardRefreshers, makePriorityRow(
 	function()
 		local nextOn = not isAutoFightApex()
 		LocalPlayer:SetAttribute("AutoFightApex", nextOn)
-		if nextOn then
-			LocalPlayer:SetAttribute("AutoCatchActive", true)
-		end
+		CatchBot.syncHuntMasterFromToggles("AutoFightApex")
 		CatchBot.syncUiState()
 		refreshFooterBadge()
 	end,
@@ -16623,7 +16640,7 @@ table.insert(dashboardRefreshers, makePriorityRow(
 		local parts = {}
 		if isAutoFarmGrass() then table.insert(parts, "Grass") end
 		if isAutoOverworldHunt() then table.insert(parts, "Roam") end
-		local base = if #parts > 0 then table.concat(parts, " + ") else "Runs when higher priorities are idle"
+		local base = if #parts > 0 then table.concat(parts, " + ") else "Manual encounters only when catching is ON"
 		if rank < total then
 			return base .. " • Continuous while ON (lower rows wait)"
 		end
@@ -18401,7 +18418,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		weakCard,
 		"catch",
 		"Unwanted Wild Eleons",
-		"Run away fast or battle non-matching wilds for XP",
+		"Run away or battle unwanted wilds for XP (Original Rules / Selected Shiny)",
 		"CatchSkipAction",
 		{ "Run", "Fight" },
 		function(v)
@@ -19139,7 +19156,7 @@ Diag.runProtected("Boot:CatchBot", function()
 	do
 		local targetCard = makeSectionCard(catchScroll, 8, "shiny", "Target & Shiny Hunt")
 		local refreshMode = makeCycleRow(targetCard, "catch", "Hunting Mode",
-			"New modes override talent, rarity, Pedia and unwanted XP rules.",
+			"New modes override catch filters; Selected Shiny also respects Fight (XP) for normal Eleons.",
 			"CatchHuntMode", { "Rules", "All", "Selected", "ShinyOnly", "SelectedShiny" },
 			function(v)
 				if v == "All" then return "Catch All Eleons" end
@@ -19149,7 +19166,7 @@ Diag.runProtected("Boot:CatchBot", function()
 				return "Original Catch Rules"
 			end)
 		table.insert(conns, LocalPlayer:GetAttributeChangedSignal("CatchHuntMode"):Connect(refreshMode))
-		local infoRow = appendCardRow(targetCard, 58)
+		local infoRow = appendCardRow(targetCard, 68)
 		local info = Instance.new("TextLabel")
 		info.Size = UDim2.new(1, -24, 1, -8)
 		info.Position = UDim2.fromOffset(12, 4)
@@ -19158,7 +19175,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		info.TextSize = 10
 		info.TextWrapped = true
 		info.TextXAlignment = Enum.TextXAlignment.Left
-		info.Text = "Pin a grass patch above, then choose species below. Selected mode respects Catch Shinies Always; Selected Shiny mode is strict. Shiny Hunt Only needs no species selection."
+		info.Text = "Pin a patch and choose species below. Selected mode respects Catch Shinies Always. Selected Shiny: Fight (XP) battles normal Eleons; other shinies are skipped. Shiny Hunt Only needs no selection."
 		info.Parent = infoRow
 		setFont(info, Enum.FontWeight.Medium)
 		registerSearchItem("catch", infoRow, "grass specific selected species shiny hunt only filter run away")
@@ -19221,17 +19238,70 @@ Diag.runProtected("Boot:CatchBot", function()
 
 	local huntCard = makeSectionCard(catchScroll, 9, "overworld", "Overworld & Grass Hunt")
 	local refreshGrassRow = createToggleRow(huntCard, "catch", "Auto Farm Grass", "Walks smoothly onto active shaking grass tufts (NPC-safe)", "AutoFarmGrass", function()
-		if LocalPlayer:GetAttribute("AutoFarmGrass") == true and not isAutoCatchActive() then
-			LocalPlayer:SetAttribute("AutoCatchActive", true)
-		end
+		CatchBot.syncHuntMasterFromToggles("AutoFarmGrass")
 		CatchBot.syncUiState()
 	end)
-	local refreshOverworldRow = createToggleRow(huntCard, "catch", "Overworld Roam Hunter", "Hunts catchable overworld Eleons (ignores Apex bosses)", "AutoOverworldHunt", function()
-		if LocalPlayer:GetAttribute("AutoOverworldHunt") == true and not isAutoCatchActive() then
-			LocalPlayer:SetAttribute("AutoCatchActive", true)
-		end
+	local refreshOverworldRow = createToggleRow(huntCard, "catch", "Overworld Roam Hunter", "Hunts catchable roamers only (skips Enraged and Apex)", "AutoOverworldHunt", function()
+		CatchBot.syncHuntMasterFromToggles("AutoOverworldHunt")
 		CatchBot.syncUiState()
 	end)
+	createToggleRow(huntCard, "catch", "Shiny Roamers Only", "Ignore non-shiny roamers; keep farming grass when enabled", "OverworldShinyOnly", function()
+		CatchBot.syncUiState()
+	end)
+	createToggleRow(huntCard, "catch", "Verified Catchable Roamers Only", "Skip roamers without explicit catchability data", "OverworldVerifiedOnly")
+	do
+		local row = appendCardRow(huntCard, 42)
+		registerSearchItem("catch", row, "Inspect Nearby Roamer diagnostics RoamFilter")
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, -28, 0, 30)
+		btn.Position = UDim2.fromOffset(14, 6)
+		btn.BackgroundColor3 = THEME.ControlBg
+		btn.BorderSizePixel = 0
+		btn.Text = "Inspect Nearby Roamer (Output)"
+		btn.TextColor3 = THEME.Cyan
+		btn.TextSize = 11
+		btn.Parent = row
+		addCorner(btn, 6)
+		addStroke(btn, THEME.Border, 1)
+		setFont(btn, Enum.FontWeight.SemiBold)
+		table.insert(conns, btn.MouseButton1Click:Connect(function()
+			if type(CatchBot.inspectNearestRoamer) == "function" then
+				local ok, err = pcall(CatchBot.inspectNearestRoamer)
+				if not ok then CatchBot.setStatus("Roam inspection unavailable"); Diag.log("WARN", "RoamFilter", "Roam inspection failed") end
+			end
+		end))
+	end
+	-- Experimental read-only probe; no saved toggle and no movement.
+	do
+		local row = appendCardRow(huntCard, 42)
+		registerSearchItem("catch", row, "Experimental Grass Shiny Scan GrassProbe diagnostics server scan")
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, -28, 0, 30)
+		btn.Position = UDim2.fromOffset(14, 6)
+		btn.BackgroundColor3 = THEME.ControlBg
+		btn.BorderSizePixel = 0
+		btn.Text = "Experimental Grass Shiny Scan (Output)"
+		btn.TextColor3 = THEME.Cyan
+		btn.TextSize = 11
+		btn.Parent = row
+		addCorner(btn, 6)
+		addStroke(btn, THEME.Border, 1)
+		setFont(btn, Enum.FontWeight.SemiBold)
+		table.insert(conns, btn.MouseButton1Click:Connect(function()
+			if CatchBot.grassProbeBusy or type(CatchBot.scanLiveGrassShinyProbe) ~= "function" then return end
+			CatchBot.grassProbeBusy = true
+			btn.Text = "Scanning loaded grass markers..."
+			task.spawn(function()
+				local ok = pcall(CatchBot.scanLiveGrassShinyProbe)
+				CatchBot.grassProbeBusy = false
+				if btn.Parent ~= nil then btn.Text = "Experimental Grass Shiny Scan (Output)" end
+				if not ok and isAliveRun() then
+					CatchBot.setStatus("Grass probe failed; see Output")
+					Diag.log("WARN", "GrassProbe", "Scan failed; results not verified")
+				end
+			end)
+		end))
+	end
 	createToggleRow(huntCard, "catch", "Skip Common Roamers", "Roam Hunt only: ignore Common overworld spawns", "OverworldFilterRareShiny")
 
 	local catchStatusCard = Instance.new("Frame")
@@ -19632,6 +19702,26 @@ Diag.runProtected("Boot:CatchBot", function()
 			return selected == true
 		end
 		return nil
+	end
+
+	-- Selected Shiny respects Fight (XP) only when every standing foe is a known
+	-- non-shiny nonmatch. Never route an unwanted shiny or incomplete view to combat.
+	function CatchBot.shouldFightUnwanted(huntMode, forcedSpecies, skipAction, storyFightFallback, evaluatedAll, huntTargets)
+		if forcedSpecies ~= nil then return false end
+		if huntMode == "Rules" then
+			return skipAction == "Fight" or storyFightFallback == true
+		end
+		if huntMode ~= "SelectedShiny" or skipAction ~= "Fight"
+			or typeof(huntTargets) ~= "table" or typeof(evaluatedAll) ~= "table" or #evaluatedAll == 0 then
+			return false
+		end
+		for _, rec in ipairs(evaluatedAll) do
+			if typeof(rec) ~= "table" or rec.match ~= false or typeof(rec.meta) ~= "table"
+				or rec.meta.huntPending ~= false or rec.meta.shiny ~= false then
+				return false
+			end
+		end
+		return true
 	end
 
 	function CatchBot.configuredHuntMode()
@@ -20943,6 +21033,129 @@ Diag.runProtected("Boot:CatchBot", function()
 		return false, nil
 	end
 
+	-- Shinki: Ordinary roaming catches must never turn into unrequested auto-fights.
+	function CatchBot.hasRoamEnragedBattleFlag(view, seat)
+		if typeof(view) ~= "table" or typeof(view.Eleons) ~= "table" or ViewQuery == nil then return false end
+		for _, fid in ViewQuery.fieldEleons(view, nil) do
+			if ViewQuery.isFoe(view, seat, nil, fid) and ViewQuery.isStanding(view, fid) then
+				local foe = view.Eleons[fid]
+				if typeof(foe) == "table" then
+					for _, obj in ipairs({ foe, typeof(foe.Seen) == "table" and foe.Seen or {} }) do
+						if obj.Enraged == true or obj.IsEnraged == true or obj.EnragedOrAlert == true or obj.CaptureRefused == true then return true end
+						for _, key in ipairs({ "BattleMode", "EncounterKind", "WaveKind", "Tier" }) do
+							local val = obj[key]
+							if typeof(val) == "string" then
+								local low = string.lower(val):gsub("[%s_%-]", "")
+								if low == "enraged" or low == "enragedpack" or low == "enragedoralert" then return true end
+							end
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	CatchBot.roamEscapeReasonBySession = setmetatable({}, { __mode = "k" })
+
+	function CatchBot.shouldAvoidRoamBattle(roamOn, wildCatch, blocked, inSurvival, questOrMaterial)
+		return roamOn == true and wildCatch == true and blocked == true
+			and not inSurvival and not questOrMaterial
+	end
+
+	function CatchBot.isRunOnlyPayload(payload, window)
+		if typeof(payload) ~= "table" or payload.Kind ~= "Choices" or typeof(payload.Choices) ~= "table"
+			or #payload.Choices == 0 then return false end
+		if typeof(window) ~= "table" or typeof(window.FieldSlots) ~= "table"
+			or #payload.Choices ~= #window.FieldSlots then return false end
+		for _, pick in ipairs(payload.Choices) do
+			if typeof(pick) ~= "table" or pick.Kind ~= "Run" then return false end
+		end
+		return true
+	end
+
+	function CatchBot.buildRoamRunPayload(window)
+		if typeof(window) ~= "table" or typeof(window.FieldSlots) ~= "table" then return nil end
+		local choices = {}
+		for _, slot in ipairs(window.FieldSlots) do
+			if typeof(slot) ~= "table" then return nil end
+			local pick = slot.ForcedChoice
+			if pick == nil then
+				if slot.AllowRun == false then return nil end
+				local ok, legal = pcall(LegalChoiceOptions.forFieldSlot, slot)
+				if not ok or typeof(legal) ~= "table" then return nil end
+				for _, opt in pairs(legal) do
+					if typeof(opt) == "table" and opt.Kind == "Run" then pick = opt; break end
+				end
+			end
+			if typeof(pick) ~= "table" or pick.Kind ~= "Run" then return nil end
+			table.insert(choices, pick)
+		end
+		local payload = { Kind = "Choices", Seat = window.Seat, Window = window.Window, Choices = choices }
+		if not CatchBot.isRunOnlyPayload(payload, window) then return nil end
+		return payload
+	end
+
+	function CatchBot.rememberUncatchableRoam(session, view, window, reason)
+		if CatchBot.roamEscapeReasonBySession[session] ~= nil then return end
+		reason = tostring(reason or "Uncatchable")
+		CatchBot.roamEscapeReasonBySession[session] = reason
+		local last = CatchBot._lastRoamApproach
+		CatchBot._lastRoamApproach = nil
+		local matched = false
+		if last ~= nil and os.clock() - last.at <= 12 and typeof(view) == "table" and typeof(view.Eleons) == "table" then
+			local wanted = string.lower(tostring(last.species or ""))
+			local ok, found = pcall(function()
+				for _, fid in ViewQuery.fieldEleons(view, nil) do
+					if ViewQuery.isFoe(view, window.Seat, nil, fid) and ViewQuery.isStanding(view, fid) then
+						local foe = view.Eleons[fid]
+						if typeof(foe) == "table" then
+							local seen = foe.Seen
+							local sp = (typeof(seen) == "table" and seen.Species) or foe.Species
+							if wanted ~= "" and typeof(sp) == "string" and string.lower(sp) == wanted then return true end
+						end
+					end
+				end
+				return false
+			end)
+			matched = ok and found == true
+			if matched and last.id ~= nil and typeof(CatchBot.roamBlockedUntil) == "table" then
+				CatchBot.roamBlockedUntil[last.id] = os.clock() + 300
+			end
+			CatchBot.markRoamSafetyCooldown(last.route, matched and last.id or nil)
+			CatchBot.logRoamMetadata(last.entity, last.fastMap, last.model, "Refused target")
+			Diag.log("WARN", "RoamFilter", string.format(
+				"Uncatchable=%s target=%s spawn=%s overworld=%s state=%s enraged=%s kind=%s match=%s",
+				reason, tostring(last.species), last.spawn, last.overworld, last.state, last.enraged, last.kind, tostring(matched)))
+		else
+			CatchBot.markRoamSafetyCooldown(CatchBot.currentRoamSafetyRoute(), nil)
+			Diag.log("WARN", "RoamFilter", "Uncatchable=" .. reason .. " (no recent roaming target)")
+		end
+		Diag.log("INFO", "RoamFilter", "Unverified roaming candidates suspended here for 5 minutes; verified targets still allowed")
+	end
+
+	function CatchBot.pauseUncatchableRoam(session, reason)
+		local label = "Uncatchable roamer: " .. tostring(reason or "Run unavailable")
+		local first = not CatchBot.manualPauseActive or CatchBot.pausedSession ~= session
+		CatchBot.manualPauseActive = true
+		CatchBot.pausedSession = session
+		CatchBot.pausedSummary = "Uncatchable roamer"
+		if type(Diag.ensureBattleHudMounted) == "function" then pcall(Diag.ensureBattleHudMounted) end
+		CatchBot.refreshPauseBtn()
+		CatchBot.setPreview(label .. " — manual battle required")
+		CatchBot.setStatus("PAUSED: " .. label .. "; no auto-fight")
+		refreshFooterBadge()
+		if first then
+			Diag.log("WARN", "RoamFilter", label .. "; paused instead of attacking")
+			if type(THEME._v5.toast) == "function" then
+				pcall(THEME._v5.toast, "Roaming battle paused", label, 7.5, "warn")
+			end
+			if type(MiscBot.notifyWarning) == "function" then
+				pcall(MiscBot.notifyWarning, "Roaming battle paused", label .. ". Finish or leave manually.")
+			end
+		end
+	end
+
 	function CatchBot.buildWildBattlePayload(window, session, forcedSpecies, storyFightFallback)
 		local view = session:LatestView() or session.Shown:Get()
 		if window.Stop == "skillLearn" then
@@ -21209,7 +21422,7 @@ Diag.runProtected("Boot:CatchBot", function()
 
 		-- V9.0.7: When Story is actively fighting wild battles alongside Auto Catch, fight non-matching wild foes
 		-- instead of running away (even if CatchSkipAction is "Run"), while still catching Shinies & filter matches!
-		local fightUnwanted = (huntMode == "Rules") and (forcedSpecies == nil) and ((LocalPlayer:GetAttribute("CatchSkipAction") == "Fight") or (storyFightFallback == true))
+		local fightUnwanted = CatchBot.shouldFightUnwanted(huntMode, forcedSpecies, LocalPlayer:GetAttribute("CatchSkipAction"), storyFightFallback, evaluatedAll, huntTargets)
 
 		if #targetSummaries > 0 then
 			local summaryTxt = table.concat(targetSummaries, "  •  ")
@@ -22422,31 +22635,589 @@ Diag.runProtected("Boot:CatchBot", function()
 		return false
 	end
 
+	-- Shinki: Reject known uncatchable roaming encounters BEFORE navigation,
+	-- using the same Enraged signals already used by StoryBot, plus explicit
+	-- catchability/boss flags. Do not change Apex or Story targeting.
+	function CatchBot.isUncatchableRoam(entity, fm, wModel)
+		local function enragedName(value)
+			if typeof(value) ~= "string" then return false end
+			local low = string.lower(value):gsub("[%s_%-]", "")
+			if string.find(low, "nonenraged", 1, true) or string.find(low, "notenraged", 1, true)
+				or string.find(low, "unenraged", 1, true) then return false end
+			return string.find(low, "enraged", 1, true) ~= nil
+		end
+		local function nonempty(value)
+			return typeof(value) == "string" and value:match("%S") ~= nil
+		end
+		local function packIdentity(value)
+			if typeof(value) ~= "string" then return false end
+			local low = string.lower(value)
+			-- Do not match arbitrary species/display names (e.g. a backpack).
+			return low == "pack" or low == "packspawn" or low == "enragedpack"
+				or low:match("^pack[_%-]%w") ~= nil
+				or low:match("[_%-]pack[_%-%d]") ~= nil
+				or low:match("[_%-]pack$") ~= nil
+				or value:match("Pack%d*$") ~= nil
+				or value:match("Pack[_%-]") ~= nil
+		end
+		local function flagOn(value)
+			return value == true or value == 1 or (typeof(value) == "string" and string.lower(value) == "true")
+		end
+		local function blockedFields(read)
+			for _, key in ipairs({ "Enraged", "IsEnraged", "EnragedOrAlert", "CaptureRefused",
+				"IsApex", "IsBoss", "Boss", "Elite", "IsElite", "IsGuardian", "IsPack", "EnragedPack", "IsEnragedPack" }) do
+				if flagOn(read(key)) then return true end
+			end
+			for _, key in ipairs({ "CanCatch", "Catchable", "IsCatchable", "CanCapture", "CaptureAllowed" }) do
+				if read(key) == false then return true end
+			end
+			if nonempty(read("EnragedDisplayName")) or nonempty(read("ApexSpawnId")) then return true end
+			if read("OverworldState") == "Defeated" then return true end
+			for _, key in ipairs({ "OverworldState", "EncounterKind", "BattleMode", "SpawnDefinitionId", "OverworldEleonId", "SpawnKind", "WaveKind", "SpawnType" }) do
+				if enragedName(read(key)) then return true end
+			end
+			for _, key in ipairs({ "SpawnDefinitionId", "OverworldEleonId", "EncounterKind", "SpawnKind", "WaveKind", "SpawnType" }) do
+				if packIdentity(read(key)) then return true end
+			end
+			return false
+		end
+		local function blockedTag(tag)
+			if typeof(tag) ~= "string" then return false end
+			return enragedName(tag) or tag == "ApexEleon" or tag == "BossEleon" or tag == "CaptureRefused"
+				or tag == "PackEleon" or tag == "EnragedPack"
+		end
+		local function blockedTags(tags)
+			if typeof(tags) ~= "table" then return false end
+			for key, val in pairs(tags) do
+				if blockedTag(val) or (val == true and blockedTag(key)) then return true end
+			end
+			return false
+		end
+		if typeof(fm) == "table" and blockedFields(function(key) return fm[key] end) then return true end
+		if entity ~= nil then
+			if typeof(entity.getTags) == "function" then
+				local ok, tags = pcall(entity.getTags, entity)
+				if ok and blockedTags(tags) then return true end
+			end
+			if typeof(entity.hasTag) == "function" then
+				for _, tag in ipairs({ "Enraged", "EnragedEleon", "EnragedOrAlert", "ApexEleon", "BossEleon", "CaptureRefused", "PackEleon", "EnragedPack" }) do
+					local ok, has = pcall(entity.hasTag, entity, tag)
+					if ok and has == true then return true end
+				end
+			end
+		end
+		if wModel ~= nil then
+			if blockedFields(function(key) return wModel:GetAttribute(key) end) or enragedName(wModel.Name) then return true end
+			if CollectionService ~= nil and typeof(CollectionService.GetTags) == "function" then
+				local ok, tags = pcall(CollectionService.GetTags, CollectionService, wModel)
+				if ok and blockedTags(tags) then return true end
+			end
+			-- Existing StoryBot recognizes an EnragedName descendant. Ignore a disabled
+			--/hidden placeholder or explicit non-enraged flag if no positive marker exists.
+			local explicitNormal = (typeof(fm) == "table" and (fm.Enraged == false or fm.IsEnraged == false))
+				or wModel:GetAttribute("Enraged") == false or wModel:GetAttribute("IsEnraged") == false
+			local ok, hasLabel = pcall(function()
+				local label = wModel:FindFirstChild("EnragedName", true)
+				if label == nil then return false end
+				if label:IsA("GuiObject") and not label.Visible then return false end
+				if label:IsA("LayerCollector") and not label.Enabled then return false end
+				local textOk, text = pcall(function() return label.Text end)
+				if textOk and enragedName(text) then return true end
+				return not explicitNormal
+			end)
+			if ok and hasLabel then return true end
+		end
+		return false
+	end
+
+	function CatchBot.readRoamFastMap(entity)
+		if entity == nil then return nil end
+		for _, method in ipairs({ "getFastMap", "findFastMap" }) do
+			local fn = entity[method]
+			if typeof(fn) == "function" then
+				local ok, fm = pcall(fn, entity)
+				if ok and typeof(fm) == "table" then return fm end
+			end
+		end
+		return nil
+	end
+
+	-- On an actual refused encounter, stop probing other unverified roamers on
+	-- this route for five minutes. Confirmed catchable spawns remain eligible.
+	CatchBot.roamSafetyByRoute = {}
+
+	function CatchBot.currentRoamSafetyRoute()
+		if ArrivalRoute ~= nil and type(ArrivalRoute.findLocalMapId) == "function" then
+			local ok, route = pcall(ArrivalRoute.findLocalMapId, LocalPlayer)
+			if ok and typeof(route) == "string" and route ~= "" then return route end
+		end
+		return "current-route"
+	end
+
+	function CatchBot.hasExplicitRoamCatchability(fm, model)
+		for _, key in ipairs({ "CanCatch", "Catchable", "IsCatchable", "CanCapture", "CaptureAllowed" }) do
+			if typeof(fm) == "table" and fm[key] == true then return true end
+			if model ~= nil and model:GetAttribute(key) == true then return true end
+		end
+		return false
+	end
+
+	function CatchBot.markRoamSafetyCooldown(route, entityId, now)
+		route = route or CatchBot.currentRoamSafetyRoute()
+		now = now or os.clock()
+		local rec = CatchBot.roamSafetyByRoute[route] or { ids = {}, untilAt = 0 }
+		rec.untilAt = now + 300
+		if entityId ~= nil then rec.ids[entityId] = now + 300 end
+		CatchBot.roamSafetyByRoute[route] = rec
+	end
+
+	function CatchBot.roamUnknownSafetyActive(route, now)
+		local rec = CatchBot.roamSafetyByRoute[route or CatchBot.currentRoamSafetyRoute()]
+		return rec ~= nil and (now or os.clock()) < rec.untilAt
+	end
+
+	function CatchBot.isRoamSafetyBlocked(entityId, fm, model, route, now)
+		route = route or CatchBot.currentRoamSafetyRoute()
+		now = now or os.clock()
+		local rec = CatchBot.roamSafetyByRoute[route]
+		if rec ~= nil and entityId ~= nil then
+			local untilAt = rec.ids[entityId]
+			if untilAt ~= nil then
+				if now < untilAt then return true end
+				rec.ids[entityId] = nil
+			end
+		end
+		local requireProof = LocalPlayer:GetAttribute("OverworldVerifiedOnly") == true
+			or CatchBot.roamUnknownSafetyActive(route, now)
+		return requireProof and not CatchBot.hasExplicitRoamCatchability(fm, model)
+	end
+
+	-- Keep probe data local to Output and limited to encounter-related fields.
+	-- Do not dump player IDs, owners, arbitrary values, or webhooks.
+	function CatchBot.formatRoamMetadata(fields)
+		if typeof(fields) ~= "table" then return "unavailable" end
+		local out = {}
+		for key, val in pairs(fields) do
+			if typeof(key) == "string" then
+				local low = string.lower(key)
+				local private = low:find("owner", 1, true) or low:find("player", 1, true)
+					or low:find("user", 1, true) or low:find("token", 1, true)
+					or low:find("secret", 1, true) or low:find("webhook", 1, true)
+				local relevant = false
+				for _, hint in ipairs({ "enrag", "catch", "captur", "wild", "pack", "spawn", "state", "mode", "kind", "type", "tier", "level", "shiny", "chase", "species", "alert", "aggr", "boss", "temper", "fight" }) do
+					if low:find(hint, 1, true) then relevant = true; break end
+				end
+				if not private then
+					local item = string.sub(key, 1, 48)
+					if relevant and (typeof(val) == "string" or typeof(val) == "number" or typeof(val) == "boolean") then
+						item = item .. "=" .. string.sub(tostring(val):gsub("[%c]", " "), 1, 40)
+					end
+					table.insert(out, item)
+				end
+			end
+		end
+		table.sort(out)
+		return #out > 0 and string.sub(table.concat(out, "; "), 1, 460) or "none"
+	end
+
+	function CatchBot.describeRoamMetadata(entity, fm, model)
+		local attrs, tags = nil, {}
+		if model ~= nil then
+			local ok, data = pcall(model.GetAttributes, model)
+			if ok then attrs = data end
+		end
+		local function collect(raw)
+			if typeof(raw) ~= "table" then return end
+			for key, value in pairs(raw) do
+				local tag = typeof(value) == "string" and value or (value == true and key or nil)
+				if typeof(tag) == "string" then
+					local low = string.lower(tag)
+					if not (low:find("owner",1,true) or low:find("player",1,true) or low:find("user",1,true)) then
+						for _, hint in ipairs({ "eleon", "overworld", "enrag", "pack", "wild", "chase", "catch", "alert", "boss" }) do
+							if low:find(hint,1,true) then tags[string.sub(tag,1,64)] = true; break end
+						end
+					end
+				end
+			end
+		end
+		if entity ~= nil and typeof(entity.getTags) == "function" then
+			local ok, data = pcall(entity.getTags, entity)
+			if ok then collect(data) end
+		end
+		if model ~= nil and CollectionService ~= nil and type(CollectionService.GetTags) == "function" then
+			local ok, data = pcall(CollectionService.GetTags, CollectionService, model)
+			if ok then collect(data) end
+		end
+		local ts = {}
+		for tag in pairs(tags) do table.insert(ts, tag) end
+		table.sort(ts)
+		return CatchBot.formatRoamMetadata(fm), CatchBot.formatRoamMetadata(attrs),
+			#ts > 0 and string.sub(table.concat(ts, "; "),1,250) or "none"
+	end
+
+	function CatchBot.logRoamMetadata(entity, fm, model, label)
+		local fast, attrs, tags = CatchBot.describeRoamMetadata(entity, fm, model)
+		Diag.log("INFO", "RoamFilter", tostring(label) .. " FM: " .. fast)
+		Diag.log("INFO", "RoamFilter", tostring(label) .. " model: " .. attrs)
+		Diag.log("INFO", "RoamFilter", tostring(label) .. " tags: " .. tags)
+	end
+
+	-- EXPERIMENT: read only client-visible live grass markers.
+	-- Patch-level species/odds tables are intentionally NOT candidate encounters.
+	-- Missing shiny data is UNKNOWN, never equivalent to a non-shiny encounter.
+	function CatchBot.grassProbeFieldKind(key)
+		if typeof(key) ~= "string" then return nil end
+		local low = string.lower(key):gsub("[_%-%s]", "")
+		if low == "shiny" or low == "isshiny" or low == "encountershiny"
+			or low == "encounterisshiny" or low == "wildisshiny" or low == "wildshiny"
+			or low == "isshinyencounter" or low == "shinyencounter" then return "shiny" end
+		if low == "species" or low == "speciesid" or low == "eleonspecies"
+			or low == "eleonspeciesid" or low == "encounterspecies" or low == "encounterspeciesid"
+			or low == "wildspecies" or low == "wildspeciesid" then return "species" end
+		return nil
+	end
+
+	function CatchBot.grassProbeSafeKey(key)
+		if typeof(key) ~= "string" or not key:match("^[%w_%-]+$") or #key > 48 then return false end
+		local low = string.lower(key)
+		for _, hint in ipairs({ "owner", "player", "user", "secret", "token", "webhook", "password", "auth", "key", "email" }) do
+			if low:find(hint, 1, true) then return false end
+		end
+		return true
+	end
+
+	function CatchBot.grassProbeSafeSpecies(value)
+		if typeof(value) == "string" and #value <= 48 and value:match("^[%w_%-%s]+$") then return value end
+		return nil
+	end
+
+	function CatchBot.classifyGrassProbe(records)
+		local yes, no, species, conflictSpecies = false, false, nil, false
+		local signals, keys = {}, {}
+		for _, fields in ipairs(records or {}) do
+			for k, value in pairs(fields) do
+				if CatchBot.grassProbeSafeKey(k) then keys[k] = true end
+				local kind = CatchBot.grassProbeFieldKind(k)
+				if kind == "shiny" and typeof(value) == "boolean" then
+					if value == true then yes = true else no = true end
+					signals[k .. "=" .. tostring(value)] = true
+				elseif kind == "species" then
+					local sp = CatchBot.grassProbeSafeSpecies(value)
+					if sp ~= nil then
+						if species ~= nil and string.lower(species) ~= string.lower(sp) then conflictSpecies = true end
+						species = species or sp
+					end
+				end
+			end
+		end
+		local state = "unknown"
+		if yes and no then state = "conflict"
+		elseif yes then state = "true-flag"
+		elseif no then state = "false-flag" end
+		if conflictSpecies then species = "conflicting" end
+		return state, species, signals, keys
+	end
+
+	function CatchBot.grassProbeJoinKeys(keys, limit)
+		local out = {}
+		for k in pairs(keys or {}) do table.insert(out, k) end
+		table.sort(out)
+		if #out == 0 then return "none" end
+		local full = table.concat(out, ",")
+		local n = limit or 160
+		if #full > n then return string.sub(full, 1, n-3) .. "..." end
+		return full
+	end
+
+	function CatchBot.readGrassProbeFields(obj)
+		local fields = {}
+		if obj == nil then return fields end
+		local ok, attrs = pcall(obj.GetAttributes, obj)
+		if ok and typeof(attrs) == "table" then
+			for k, v in pairs(attrs) do fields[k] = v end
+		end
+		-- Some live markers use ValueBase children instead of attributes.
+		for _, child in ipairs(obj:GetChildren()) do
+			local kind = CatchBot.grassProbeFieldKind(child.Name)
+			if (kind == "shiny" and child:IsA("BoolValue"))
+				or (kind == "species" and child:IsA("StringValue")) then
+				-- Preserve conflicts rather than silently overriding a field.
+				fields[child.Name .. "_"] = child.Value
+			end
+		end
+		return fields
+	end
+
+	function CatchBot.scanLiveGrassShinyProbe()
+		CatchBot.grassProbePending = nil
+		if ClientBattleSession.current() ~= nil then
+			Diag.log("INFO", "GrassProbe", "Finish the current battle before scanning")
+			return
+		end
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp == nil then Diag.log("INFO", "GrassProbe", "No character; scan unavailable"); return end
+		local startPos = hrp.Position
+		local route = CatchBot.currentRoamSafetyRoute()
+		local mapModel = workspace:FindFirstChild(route)
+		if mapModel ~= nil and not mapModel:IsA("Model") then mapModel = nil end
+		local scope = mapModel ~= nil and "current streamed route" or "loaded workspace (route model missing)"
+		local started = os.clock()
+		local markers, patchKeys = {}, {}
+		local patchCount, terrainCount = 0, 0
+		local partial = false
+		local function stopped()
+			return not isAliveRun() or ClientBattleSession.current() ~= nil
+				or CatchBot.currentRoamSafetyRoute() ~= route or os.clock() - started > 8
+		end
+		local function addMarker(anchor, guiMarker, kind, patchId)
+			if anchor == nil or not anchor:IsDescendantOf(workspace) then return end
+			if not (anchor:IsA("BasePart") or anchor:IsA("Attachment")) then return end
+			local rec = markers[anchor]
+			if rec == nil then
+				local pos = anchor:IsA("Attachment") and anchor.WorldPosition or anchor.Position
+				rec = {records = {CatchBot.readGrassProbeFields(anchor)}, kind = kind, patch = patchId,
+					dist = (pos-startPos).Magnitude, gui = {}}
+				markers[anchor] = rec
+			end
+			if guiMarker ~= nil and not rec.gui[guiMarker] then
+				rec.gui[guiMarker] = true
+				table.insert(rec.records, CatchBot.readGrassProbeFields(guiMarker))
+			end
+		end
+		for i, patch in ipairs(CollectionService:GetTagged("WildEncounter")) do
+			if i % 8 == 0 then task.wait(); if stopped() then partial = true; break end end
+			if patch:IsDescendantOf(workspace) and (mapModel == nil or patch:IsDescendantOf(mapModel)) then
+				patchCount = patchCount + 1
+				local pId = tostring(patch:GetAttribute("GrassSpawnId") or patch.Name)
+				for key in pairs(CatchBot.readGrassProbeFields(patch)) do
+					if CatchBot.grassProbeSafeKey(key) then patchKeys[key] = true end
+				end
+				for _, desc in ipairs(patch:GetDescendants()) do
+					if desc:IsA("BasePart") and (desc.Name == "Static" or desc.Name == "Moving") then
+						addMarker(desc, nil, desc.Name, pId)
+					elseif desc:IsA("BillboardGui") and desc.Name == "ShakingGrass" and desc.Enabled then
+						local anchor = desc.Adornee or desc.Parent
+						if anchor ~= nil and anchor:IsDescendantOf(patch) then addMarker(anchor, desc, "Alert", pId) end
+					end
+				end
+			end
+		end
+		if not partial and not stopped() then
+			for _, child in ipairs(workspace.Terrain:GetChildren()) do
+				if child:IsA("Attachment") and child.Name == "RoamingGrass"
+					and (mapModel == nil or SafetyNav.isPointInsideModel(mapModel, child.WorldPosition, 60)) then
+					terrainCount = terrainCount + 1
+					addMarker(child, nil, "RoamingGrass", "terrain")
+					for _, guiMarker in ipairs(child:GetChildren()) do
+						if guiMarker:IsA("BillboardGui") and guiMarker.Name == "ShakingGrass" and guiMarker.Enabled then
+							addMarker(child, guiMarker, "RoamingGrass", "terrain")
+						end
+					end
+				end
+			end
+		else
+			partial = true
+		end
+		if stopped() then partial = true end
+		if not isAliveRun() then return end
+		local counts = {unknown=0, ["true-flag"]=0, ["false-flag"]=0, conflict=0}
+		local n, speciesCount, guiCount = 0, 0, 0
+		local samples, markerKeys, nearest = {}, {}, nil
+		for _, rec in pairs(markers) do
+			local state, sp, flags, keys = CatchBot.classifyGrassProbe(rec.records)
+			rec.state, rec.species, rec.flags = state, sp, flags
+			for k in pairs(keys) do markerKeys[k] = true end
+			n = n + 1
+			counts[state] = counts[state] + 1
+			if sp ~= nil and sp ~= "conflicting" then speciesCount = speciesCount + 1 end
+			if next(rec.gui) ~= nil then guiCount = guiCount + 1 end
+			if nearest == nil or rec.dist < nearest.dist then nearest = rec end
+			if samples[state] == nil or rec.dist < samples[state].dist then samples[state] = rec end
+		end
+		local serial = (CatchBot.grassProbeSerial or 0) + 1
+		CatchBot.grassProbeSerial = serial
+		local header = "Scan #" .. tostring(serial)
+		Diag.log("INFO", "GrassProbe", string.format("%s: %s; patches=%d terrain=%d markers=%d alerts=%d %s",
+			header, scope, patchCount, terrainCount, n, guiCount, partial and "PARTIAL" or "loaded scan complete"))
+		Diag.log("INFO", "GrassProbe", string.format("%s: true-flags=%d false-flags=%d unknown=%d conflicts=%d species-fields=%d (flags NOT verified encounters)",
+			header, counts["true-flag"], counts["false-flag"], counts.unknown, counts.conflict, speciesCount))
+		Diag.log("INFO", "GrassProbe", header .. " live marker keys: " .. CatchBot.grassProbeJoinKeys(markerKeys, 150))
+		Diag.log("INFO", "GrassProbe", header .. " patch-only keys (not encounter rolls): " .. CatchBot.grassProbeJoinKeys(patchKeys, 140))
+		local function sampleLog(label, rec)
+			if rec == nil then return end
+			Diag.log("INFO", "GrassProbe", string.format("%s %s: %s %.0f studs state=%s species=%s flags=%s",
+				header, label, rec.kind, rec.dist, rec.state, rec.species or "unknown", CatchBot.grassProbeJoinKeys(rec.flags, 82)))
+		end
+		for _, state in ipairs({"true-flag", "false-flag", "conflict", "unknown"}) do sampleLog(state, samples[state]) end
+		if nearest ~= nil and not partial and nearest.dist <= 25
+			and CatchBot.currentRoamSafetyRoute() == route and ClientBattleSession.current() == nil then
+			CatchBot.grassProbePending = { serial=serial, route=route, at=os.clock(), state=nearest.state,
+				species=nearest.species or "unknown", dist=nearest.dist }
+			sampleLog("nearest comparison (unlinked)", nearest)
+			Diag.log("INFO", "GrassProbe", "Next wild battle within 60s will be logged for comparison only; manually enter nearby grass")
+		end
+		if counts["true-flag"] == 0 and counts["false-flag"] == 0 and counts.conflict == 0 then
+			Diag.log("INFO", "GrassProbe", "No explicit boolean shiny fields exposed; absence of shinies NOT established; no server hop")
+		else
+			Diag.log("INFO", "GrassProbe", "Marker values found; still require validation against actual encounters; no server hop")
+		end
+		CatchBot.setStatus("Grass probe: " .. tostring(n) .. " loaded markers; see Tools > Output")
+	end
+
+	-- Only observe the next wild battle after a probe; never submit choices,
+	-- link it to a marker with certainty, or change any hunting setting.
+	function CatchBot.observeGrassProbeBattle(session, window, view)
+		local rec = CatchBot.grassProbePending
+		if rec == nil then return end
+		if os.clock() - rec.at > 60 or CatchBot.currentRoamSafetyRoute() ~= rec.route then
+			CatchBot.grassProbePending = nil
+			return
+		end
+		if typeof(view) ~= "table" or typeof(view.Eleons) ~= "table" then return end
+		local foes = {}
+		for _, id in ViewQuery.fieldEleons(view, nil) do
+			if ViewQuery.isFoe(view, window.Seat, nil, id) and ViewQuery.isStanding(view, id) then
+				local foe = view.Eleons[id]
+				if typeof(foe) == "table" then
+					local sp = CatchBot.grassProbeSafeSpecies((typeof(foe.Seen) == "table" and foe.Seen.Species) or foe.Species)
+					table.insert(foes, (sp or "unknown") .. ":shiny=" .. tostring(ViewQuery.isShiny(foe)))
+				end
+			end
+		end
+		if #foes == 0 then return end
+		CatchBot.grassProbePending = nil
+		local ok, blocked, reason = pcall(CatchBot.isUncatchableBattle, window, view, session, false)
+		Diag.log("INFO", "GrassProbe", string.format("Scan #%d next wild battle (marker link unverified): prior=%s/%s; catchBlock=%s",
+			rec.serial, rec.state, rec.species, ok and tostring(blocked and reason or "none detected") or "unknown"))
+		Diag.log("INFO", "GrassProbe", "Battle foes: " .. string.sub(table.concat(foes, "; "), 1, 170))
+	end
+
+	function CatchBot.inspectNearestRoamer()
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp == nil then CatchBot.setStatus("Roam inspection: no character"); return end
+		local nearest, dist = nil, 45
+		local seen = {}
+		local function consider(entity, model)
+			local fm = CatchBot.readRoamFastMap(entity)
+			if CatchBot.isOwnedOrNonWildEleon(entity, fm, model) then return end
+			local pos
+			if model ~= nil and model.Parent ~= nil then
+				seen[model] = true
+				local ok, cf = pcall(model.GetPivot, model)
+				if ok and typeof(cf) == "CFrame" then pos = cf.Position end
+			end
+			if pos == nil and entity ~= nil and typeof(entity.findPosition) == "function" then
+				local ok, p = pcall(entity.findPosition, entity)
+				if ok and typeof(p) == "Vector3" then pos = p end
+			end
+			if pos ~= nil then
+				local d = (pos - hrp.Position).Magnitude
+				if d < dist then nearest, dist = { entity = entity, fm = fm, model = model }, d end
+			end
+		end
+		if ClientWEM ~= nil and type(ClientWEM.getEntitiesWithTag) == "function" then
+			for _, entity in ClientWEM.getEntitiesWithTag("OverworldEleon") do
+				if entity.id ~= nil then consider(entity, CatchBot.findWorldEleonModel(entity.id)) end
+			end
+		end
+		local folder = workspace:FindFirstChild("WorldEleons")
+		if folder ~= nil then
+			for _, m in folder:GetChildren() do
+				if not seen[m] and (m:GetAttribute("OverworldState") ~= nil or m:GetAttribute("EntityId") ~= nil
+					or m:GetAttribute("IsWild") == true or m:GetAttribute("OverworldEleonId") ~= nil) then consider(nil, m) end
+			end
+		end
+		if nearest == nil then
+			CatchBot.setStatus("Roam inspection: stand within 45 studs of a roaming Eleon")
+			Diag.log("INFO", "RoamFilter", "No live roaming candidate within 45 studs")
+			return
+		end
+		local verified = CatchBot.hasExplicitRoamCatchability(nearest.fm, nearest.model)
+		local blocked = CatchBot.isUncatchableRoam(nearest.entity, nearest.fm, nearest.model)
+		CatchBot.logRoamMetadata(nearest.entity, nearest.fm, nearest.model,
+			string.format("Probe %.0f studs verified=%s blocked=%s", dist, tostring(verified), tostring(blocked)))
+		CatchBot.setStatus("Roam inspection saved to Tools > Output")
+	end
+
+	-- Remember the last attempted live target so a confirmed refused encounter
+	-- can be cooled down instead of immediately chasing the same entity again.
+	function CatchBot.noteRoamApproach(target, model)
+		local fm = CatchBot.readRoamFastMap(target.entity) or target.fastMap
+		local function field(key)
+			local value = nil
+			if typeof(fm) == "table" then value = fm[key] end
+			if value == nil and model ~= nil then value = model:GetAttribute(key) end
+			if typeof(value) == "string" or typeof(value) == "number" or typeof(value) == "boolean" then
+				return string.sub(tostring(value), 1, 80)
+			end
+			return "?"
+		end
+		CatchBot._lastRoamApproach = {
+			at = os.clock(), id = target.entityId, species = target.species,
+			route = target.route or CatchBot.currentRoamSafetyRoute(),
+			entity = target.entity, model = model, fastMap = fm,
+			spawn = field("SpawnDefinitionId"), overworld = field("OverworldEleonId"),
+			state = field("OverworldState"), enraged = field("Enraged"), kind = field("EncounterKind"),
+		}
+	end
+
+	function CatchBot.isShinyRoamOnlyEnabled()
+		return LocalPlayer:GetAttribute("OverworldShinyOnly") == true
+	end
+
+	function CatchBot.roamPassesShinyFilter(isShiny, onlyShiny)
+		return onlyShiny ~= true or isShiny == true
+	end
+
+	function CatchBot.isRoamTargetStillCatchable(target, liveModel)
+		local model = liveModel or target.model
+		if model ~= nil and model.Parent == nil then model = nil end
+		if model == nil and target.entity == nil then return false end
+		local freshFm = CatchBot.readRoamFastMap(target.entity)
+		local fm = freshFm or target.fastMap
+		if CatchBot.isUncatchableRoam(target.entity, fm, model) then return false end
+		if CatchBot.isRoamSafetyBlocked(target.entityId, fm, model, target.route) then return false end
+		-- In shiny-only mode require a current shiny signal before approaching/touching,
+		-- not just the cached scan result. If the target changed, return to grass.
+		if CatchBot.isShinyRoamOnlyEnabled() then
+			return CatchBot.isOverworldModelShiny(freshFm, model) == true
+		end
+		return true
+	end
+
 	-- V9.0.8: Detect Overworld Shinies across ALL 3 real game signals:
 	-- 1) ClientWEM FastMap (fm.Shiny / fm.IsShiny), 2) EleonModel attribute ("IsShiny" / "Shiny"), 3) ShinyToggle / ShinyVFX child
 	function CatchBot.isOverworldModelShiny(fm, wModel)
-		if typeof(fm) == "table" and (fm.Shiny == true or fm.IsShiny == true) then
-			return true
+		local explicitNormal = false
+		if typeof(fm) == "table" then
+			if fm.Shiny == true or fm.IsShiny == true then return true end
+			explicitNormal = fm.Shiny == false or fm.IsShiny == false
 		end
 		if wModel ~= nil then
 			if typeof(wModel.GetAttribute) == "function" then
-				local okIs, isSh = pcall(wModel.GetAttribute, wModel, "IsShiny")
-				if okIs and isSh == true then
-					return true
-				end
-				local okSh, sh = pcall(wModel.GetAttribute, wModel, "Shiny")
-				if okSh and sh == true then
-					return true
+				for _, key in ipairs({ "IsShiny", "Shiny" }) do
+					local ok, value = pcall(wModel.GetAttribute, wModel, key)
+					if ok and value == true then return true end
+					if ok and value == false then explicitNormal = true end
 				end
 			end
+			-- A false flag takes precedence over name-only markers.
+			if explicitNormal then return false end
 			if typeof(wModel.FindFirstChild) == "function" then
-				local okT, st = pcall(wModel.FindFirstChild, wModel, "ShinyToggle", true)
-				if okT and st ~= nil and st.Name == "ShinyToggle" then
-					return true
-				end
-				local okV, sv = pcall(wModel.FindFirstChild, wModel, "ShinyVFX", true)
-				if okV and sv ~= nil and sv.Name == "ShinyVFX" then
-					return true
+				for _, key in ipairs({ "ShinyToggle", "ShinyVFX" }) do
+					local ok, marker = pcall(wModel.FindFirstChild, wModel, key, true)
+					if ok and marker ~= nil and marker.Name == key then
+						local okValue, value = pcall(function() return marker.Value end)
+						local okEnabled, enabled = pcall(function() return marker.Enabled end)
+						local okVisible, visible = pcall(function() return marker.Visible end)
+						if not (okValue and value == false)
+							and not (okEnabled and enabled == false)
+							and not (okVisible and visible == false) then
+							return true
+						end
+					end
 				end
 			end
 		end
@@ -22796,7 +23567,9 @@ Diag.runProtected("Boot:CatchBot", function()
 
 	function CatchBot.scanOverworldTargets(forceRefresh)
 		local now = os.clock()
-		if not forceRefresh and cachedRoamResults ~= nil and now - cachedRoamAt < 0.45 then
+		local shinyOnly = CatchBot.isShinyRoamOnlyEnabled()
+		if not forceRefresh and cachedRoamResults ~= nil and CatchBot._cachedRoamOnlyShiny == shinyOnly
+			and now - cachedRoamAt < 0.45 then
 			return cachedRoamResults
 		end
 		local results = {}
@@ -22859,7 +23632,10 @@ Diag.runProtected("Boot:CatchBot", function()
 			return nil
 		end
 
-		local function tryAppendRoam(entityId, species, lv, isShiny, pos, inView, hasModel, wModel)
+		local function tryAppendRoam(entityId, species, lv, isShiny, pos, inView, hasModel, wModel, entity, fm)
+			-- Shared by both ClientWEM and workspace scans, before rarity/Pedia overrides.
+			if not CatchBot.roamPassesShinyFilter(isShiny, shinyOnly) then return end
+			if CatchBot.isRoamSafetyBlocked(entityId, fm, wModel, curMapId, now) then return end
 			if pos == nil then
 				return
 			end
@@ -22887,6 +23663,9 @@ Diag.runProtected("Boot:CatchBot", function()
 			table.insert(results, {
 				entityId = entityId,
 				model = wModel,
+				entity = entity,
+				fastMap = fm,
+				route = curMapId,
 				species = spName,
 				level = tonumber(lv) or 1,
 				rarity = rarity,
@@ -22900,27 +23679,22 @@ Diag.runProtected("Boot:CatchBot", function()
 
 		if ClientWEM ~= nil and type(ClientWEM.getEntitiesWithTag) == "function" then
 			for _, entity in ClientWEM.getEntitiesWithTag("OverworldEleon") do
-				if entity.id ~= nil then
-					-- Record every ClientWEM entity id upfront so Pass 2 never re-adds rejected Decor/Apex/Pet models!
-					seenIds[entity.id] = true
-				end
+				if entity.id == nil then continue end
+				-- Record rejected entities too, so the fallback scanner cannot re-add them.
+				seenIds[entity.id] = true
 				local hasInViewFn = typeof(entity.isInView) == "function"
 				local inView = not hasInViewFn
 				if hasInViewFn then
 					local okV, resV = pcall(entity.isInView, entity)
 					inView = okV and (resV == true)
 				end
-				local fm = nil
-				if typeof(entity.getFastMap) == "function" then
-					local okFm, res = pcall(entity.getFastMap, entity)
-					if okFm then fm = res end
-				elseif typeof(entity.findFastMap) == "function" then
-					local okFm, res = pcall(entity.findFastMap, entity)
-					if okFm then fm = res end
-				end
+				local fm = CatchBot.readRoamFastMap(entity)
 				local wModel = CatchBot.findWorldEleonModel(entity.id)
-				-- NEVER treat Apex bosses, Decor Eleons, or player/other-player following pets as catchable roamers!
-				if not isApexModelOrFastMap(wModel, fm) and not CatchBot.isOwnedOrNonWildEleon(entity, fm, wModel) then
+				if wModel ~= nil then seenIds[wModel] = true end
+				-- Both scan paths must reject uncatchable Enraged encounters, even if shiny.
+				if not isApexModelOrFastMap(wModel, fm)
+					and not CatchBot.isUncatchableRoam(entity, fm, wModel)
+					and not CatchBot.isOwnedOrNonWildEleon(entity, fm, wModel) then
 					local state = (fm and fm.OverworldState) or (wModel and wModel:GetAttribute("OverworldState"))
 					if state ~= "Defeated" then
 						local species = resolveRoamSpecies(entity, fm, wModel)
@@ -22939,7 +23713,7 @@ Diag.runProtected("Boot:CatchBot", function()
 								local okPos, p = pcall(entity.findPosition, entity)
 								if okPos then pos = p end
 							end
-							tryAppendRoam(entity.id, species, lv, isShiny, pos, inView, hasModel, wModel)
+							tryAppendRoam(entity.id, species, lv, isShiny, pos, inView, hasModel, wModel, entity, fm)
 						end
 					end
 				end
@@ -22970,7 +23744,9 @@ Diag.runProtected("Boot:CatchBot", function()
 						or (m:GetAttribute("IsChaseable") ~= nil)
 					if hasWildSpawnProof
 						and not seenIds[dedupKey]
+						and not seenIds[m]
 						and not isApexModelOrFastMap(m, nil)
+						and not CatchBot.isUncatchableRoam(nil, nil, m)
 						and not CatchBot.isOwnedOrNonWildEleon(nil, nil, m) then
 						local state = m:GetAttribute("OverworldState")
 						if state ~= "Defeated" then
@@ -23016,6 +23792,7 @@ Diag.runProtected("Boot:CatchBot", function()
 			end
 		end
 		cachedRoamResults = results
+		CatchBot._cachedRoamOnlyShiny = shinyOnly
 		cachedRoamAt = now
 		return results
 	end
@@ -23590,7 +24367,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		local danger = if type(SafetyNav.collectNpcDangerZones) == "function" then SafetyNav.collectNpcDangerZones(false) else nil
 		local volOnly = if typeof(danger) == "table" then { volumes = danger.volumes or {}, npcs = {} } else danger
 		for _, r in roams do
-			if r.shiny == true then
+			if r.shiny == true and CatchBot.isRoamTargetStillCatchable(r, r.model) then
 				local exp = if typeof(blockedMap) == "table" then blockedMap[r.entityId] else nil
 				if exp == nil or now >= exp then
 					if danger == nil
@@ -36773,6 +37550,9 @@ handleBattleWindow = function(session, window)
 	local initialView = session:LatestView() or session.Shown:Get()
 	local isWild = isSessionWildBattle(session, initialView)
 	local inSurvRunInit = (type(HealBot.isInActiveSurvivalRun) == "function" and HealBot.isInActiveSurvivalRun() == true)
+	if isWild and not inSurvRunInit and CatchBot.grassProbePending ~= nil then
+		pcall(CatchBot.observeGrassProbeBattle, session, window, initialView)
+	end
 	local chestActivelyRunning = chestLoopBusy or chestManualBusy
 	local chestEscapeControl = isChestAutoEscape() and not (inSurvRunInit and LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and (chestActivelyRunning or (isAutoCollectChests() and not isAutoDefeatActive() and not isAnyCatchBotActive() and not isAutoFightApex() and not Diag.isAutoFightBosses() and not isAutoStorylineActive() and not Diag.isMaterialFarmEnabled()))
 	local apexFightControl = isWild and (isAutoFightApex() or isAutoDefeatActive()) and not chestEscapeControl and isCurrentApexBattle(window, initialView, session)
@@ -36784,6 +37564,17 @@ handleBattleWindow = function(session, window)
 	local storyControl = isAutoStorylineActive() and not chestEscapeControl and not apexFightControl and not matFarmApex and not npcControl and not wildCatchControl
 	local survivalControl = (LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and inSurvRunInit and not chestEscapeControl and not apexFightControl and not matFarmApex and not npcControl and not wildCatchControl and not storyControl
 	local wildNpcFallbackControl = isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and not isAnyCatchBotActive() and not storyControl and not survivalControl and (isAutoDefeatActive() or matFarmControl)
+
+	-- Observe explicit Enraged metadata from manual fights without taking any
+	-- action. This also protects the next roaming hunt after a manual encounter.
+	if isWild and not inSurvRunInit and not isAutoOverworldHunt() and not isAutoFarmGrass()
+		and not isAutoFightApex() and not isAutoDefeatActive() and not isAutoStorylineActive()
+		and not matFarmControl and not chestEscapeControl and CatchBot.roamEscapeReasonBySession[session] == nil then
+		local ok, blocked, reason = pcall(CatchBot.isUncatchableBattle, window, initialView, session, false)
+		if ok and blocked and (reason == "EnragedOrAlert" or reason == "Enraged/Boss" or reason == "AmbushPack") then
+			CatchBot.rememberUncatchableRoam(session, initialView, window, reason)
+		end
+	end
 
 	-- Manual Catch Pause or Global Hub Pause hands full control of the battle to the user!
 	if Diag.isHubPaused() or (CatchBot.manualPauseActive == true and (CatchBot.pausedSession == nil or CatchBot.pausedSession == session)) then
@@ -36855,9 +37646,9 @@ handleBattleWindow = function(session, window)
 		if not storyFightFallback and inSurvRunNow then
 			storyFightFallback = true
 		end
-		local isUncatchableWild = false
+		local isUncatchableWild, uncatchableWildReason = false, nil
 		if isWild and type(CatchBot.isUncatchableBattle) == "function" then
-			isUncatchableWild = (CatchBot.isUncatchableBattle(window, curView, session, inSurvRunNow) == true)
+			isUncatchableWild, uncatchableWildReason = CatchBot.isUncatchableBattle(window, curView, session, inSurvRunNow)
 		end
 		local wildShinyId, wildShinyFoe = nil, nil
 		if isWild and not chestEscapeControl and not apexFightControl and not isUncatchableWild and type(CatchBot.findStandingWildShiny) == "function" then
@@ -36870,8 +37661,30 @@ handleBattleWindow = function(session, window)
 			wildCatchControl = true
 		end
 
+		local avoidRoamFallback = CatchBot.shouldAvoidRoamBattle(isAutoCatchActive(), wildCatchControl, true,
+			inSurvRunNow, storyFightFallback or (typeof(effectiveStoryCatch) == "string" and effectiveStoryCatch ~= ""))
+			and not chestEscapeControl and not apexFightControl and not matFarmControl
+		if avoidRoamFallback and not isUncatchableWild and CatchBot.hasRoamEnragedBattleFlag(curView, window.Seat) then
+			isUncatchableWild, uncatchableWildReason = true, "Enraged battle metadata"
+		end
+		local roamEscapeGuard = avoidRoamFallback and window.Stop ~= "skillLearn"
+			and (isUncatchableWild == true or CatchBot.roamEscapeReasonBySession[session] ~= nil)
 		local payload = nil
-		if chestEscapeControl then
+		if roamEscapeGuard then
+			CatchBot.rememberUncatchableRoam(session, curView, window, uncatchableWildReason)
+			if not (isAutoOverworldHunt() or isAutoFarmGrass()) then
+				seenWindows[window.Window] = nil
+				CatchBot.pauseUncatchableRoam(session, "No automatic hunt enabled")
+				return
+			end
+			payload = CatchBot.buildRoamRunPayload(window)
+			if payload == nil then
+				seenWindows[window.Window] = nil
+				CatchBot.pauseUncatchableRoam(session, "Run unavailable (" .. tostring(CatchBot.roamEscapeReasonBySession[session]) .. ")")
+				return
+			end
+			CatchBot.setStatus("Uncatchable roamer -> Running away")
+		elseif chestEscapeControl then
 			payload = buildChestEscapePayload(window, session)
 		elseif wildCatchControl then
 			payload = CatchBot.buildWildBattlePayload(window, session, effectiveStoryCatch, storyFightFallback)
@@ -36888,6 +37701,11 @@ handleBattleWindow = function(session, window)
 				seenWindows[window.Window] = nil
 				return
 			elseif payload == "SKIP_UNCATCHABLE_FIGHT" then
+				if avoidRoamFallback then
+					seenWindows[window.Window] = nil
+					CatchBot.pauseUncatchableRoam(session, "No legal capture offer")
+					return
+				end
 				wildCatchControl = false
 				payload = buildSmartBattlePayload(window, session)
 			elseif payload == "HOLD_OUT_OF_PLATES" then
@@ -36969,7 +37787,7 @@ handleBattleWindow = function(session, window)
 			payload = buildSmartBattlePayload(window, session)
 		end
 
-		if payload ~= nil and not chestEscapeControl then
+		if payload ~= nil and not chestEscapeControl and not roamEscapeGuard then
 			local usedPotion, potionLabel = HealBot.tryInjectBattlePotion(window, session, payload)
 			if usedPotion and potionLabel ~= nil and type(HealBot.setStatus) == "function" then
 				HealBot.setStatus(potionLabel)
@@ -36994,6 +37812,11 @@ handleBattleWindow = function(session, window)
 				end
 			end
 			payload = validateAndSanitizeBattlePayload(window, payload, wildCatchControl)
+			if roamEscapeGuard and not CatchBot.isRunOnlyPayload(payload, window) then
+				seenWindows[window.Window] = nil
+				CatchBot.pauseUncatchableRoam(session, "Run no longer legal")
+				return
+			end
 			if strictRun then
 				if payload.Kind ~= "Choices" or typeof(payload.Choices) ~= "table" or #payload.Choices == 0 then
 					seenWindows[window.Window] = nil
@@ -37050,6 +37873,11 @@ handleBattleWindow = function(session, window)
 			end
 			local curWin = session.Choices and session.Choices:Get()
 			if curWin == nil or curWin.Window ~= window.Window then
+				return
+			end
+			if roamEscapeGuard and refusal ~= "Throttled" then
+				seenWindows[window.Window] = nil
+				CatchBot.pauseUncatchableRoam(session, "Run rejected by game")
 				return
 			end
 			if refusal == "Illegal" then
@@ -37154,6 +37982,11 @@ handleBattleWindow = function(session, window)
 			else
 				task.wait(0.10)
 			end
+		end
+		if roamEscapeGuard then
+			seenWindows[window.Window] = nil
+			CatchBot.pauseUncatchableRoam(session, "Run could not be submitted")
+			return
 		end
 		Diag.log("WARN", "BattleSubmitFail", "8 attempts failed: " .. tostring(lastRefusal))
 		local thCount = (retries.throttle[window.Window] or 0) + 1
@@ -52215,7 +53048,8 @@ Diag.runProtected("Boot:WorldRunners", function()
 					local danger = SafetyNav.collectNpcDangerZones(false)
 					local volOnlyRoamDanger = if typeof(danger) == "table" then { volumes = danger.volumes or {}, npcs = {} } else danger
 					for _, r in roams do
-						if CatchBot._tickOnlyShiny == true and r.shiny ~= true then
+						if not CatchBot.roamPassesShinyFilter(r.shiny,
+							CatchBot._tickOnlyShiny == true or CatchBot.isShinyRoamOnlyEnabled()) then
 							continue
 						end
 						local exp = roamBlockedUntil[r.entityId]
@@ -52247,25 +53081,39 @@ Diag.runProtected("Boot:WorldRunners", function()
 						end
 						local livePos, liveModel = CatchBot.resolveLiveApexPos(safeRoam.entityId, safeRoam.model, safeRoam.pos)
 						livePos = livePos or safeRoam.pos
+						local function skipUncatchableRoam(model)
+							if CatchBot.isRoamTargetStillCatchable(safeRoam, model) then return false end
+							roamBlockedUntil[safeRoam.entityId] = os.clock() + 8
+							SafetyNav.setMoveDir(nil, "catch")
+							CatchBot.setStatus("Roam Hunter: Skipped uncatchable, non-shiny or missing target")
+							return true
+						end
+						if skipUncatchableRoam(liveModel) then return end
 						if livePos == nil then
 							roamBlockedUntil[safeRoam.entityId] = os.clock() + 8
 							return
 						end
+						CatchBot.noteRoamApproach(safeRoam, liveModel)
 						local dist = (livePos - hrp.Position).Magnitude
 						if dist > 16 then
 							local gy, hasFloor = SafetyNav.findGroundY(livePos.X, livePos.Y, livePos.Z)
 							if not hasFloor or math.abs(gy - livePos.Y) > 6 then
 								gy = livePos.Y + 2.5
 							end
-							moveCharacterSafeHop(CFrame.lookAt(Vector3.new(livePos.X, gy, livePos.Z), livePos), isAutoOverworldHunt)
+							moveCharacterSafeHop(CFrame.lookAt(Vector3.new(livePos.X, gy, livePos.Z), livePos), function()
+								return isAutoOverworldHunt() and not skipUncatchableRoam(liveModel)
+							end)
 							task.wait(0.12)
 						end
 						if ClientBattleSession.current() == nil and isAutoOverworldHunt() then
 							livePos, liveModel = CatchBot.resolveLiveApexPos(safeRoam.entityId, liveModel or safeRoam.model, livePos)
 							local wModel = liveModel or CatchBot.findWorldEleonModel(safeRoam.entityId) or safeRoam.model
+							if skipUncatchableRoam(wModel) then return end
 							local touchPart = if wModel ~= nil then (wModel:FindFirstChild("Hitbox", true) or wModel.PrimaryPart or wModel:FindFirstChild("HumanoidRootPart") or wModel:FindFirstChildWhichIsA("BasePart", true)) else nil
 							local trigBall = if char ~= nil and CollisionGroups ~= nil and CollisionGroups.CHARACTER_TRIGGER_PART ~= nil then char:FindFirstChild(CollisionGroups.CHARACTER_TRIGGER_PART) else nil
 							local function touchRoamModel()
+								if skipUncatchableRoam(wModel) then return end
+								CatchBot.noteRoamApproach(safeRoam, wModel)
 								if touchPart ~= nil then
 									if trigBall ~= nil then
 										SafetyNav.touchPartOnce(trigBall, touchPart)
@@ -52301,6 +53149,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 								and not isRoamPreemptedNow() do
 								roamStepIdx = roamStepIdx + 1
 								local curLive, curModel = CatchBot.resolveLiveApexPos(safeRoam.entityId, wModel, livePos)
+								if skipUncatchableRoam(curModel or wModel) then return end
 								if curModel ~= nil then
 									wModel = curModel
 									touchPart = curModel:FindFirstChild("Hitbox", true) or curModel.PrimaryPart or curModel:FindFirstChild("HumanoidRootPart") or curModel:FindFirstChildWhichIsA("BasePart", true)
@@ -52341,6 +53190,12 @@ Diag.runProtected("Boot:WorldRunners", function()
 						SafetyNav.setMoveDir(nil, "catch")
 						if blockedRoamCount > 0 then
 							CatchBot.setStatus("Roam Hunter: Cooling down unresponsive spawn...")
+						elseif CatchBot.roamUnknownSafetyActive(mapId) then
+							CatchBot.setStatus("Roam Safety: Unverified encounters paused for 5 min; waiting for verified roamers")
+						elseif LocalPlayer:GetAttribute("OverworldVerifiedOnly") == true then
+							CatchBot.setStatus("Roam Safety: Waiting for verified catchable roamers...")
+						elseif CatchBot.isShinyRoamOnlyEnabled() then
+							CatchBot.setStatus("Shiny Roam Hunter: Waiting for catchable shiny roamers...")
 						elseif LocalPlayer ~= nil and LocalPlayer:GetAttribute("OverworldFilterRareShiny") == true then
 							CatchBot.setStatus("Roam: 0 Rare/Shiny spawns (Skip Common Roamers is ON)")
 						elseif next(CatchBot.selectedPatchIds) ~= nil then
