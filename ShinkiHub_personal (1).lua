@@ -11289,6 +11289,9 @@ do
 				if Prio.isTeamWipedUrgent() and type(HealBot.shouldYieldPriority) == "function" and HealBot.shouldYieldPriority() == true then
 					return true, "heal"
 				end
+				if type(SurvivalBot.isLobbyReserved) == "function" and SurvivalBot.isLobbyReserved() then
+					return true, "survival"
+				end
 			end
 			local order = Prio.getOrder()
 			for _, otherKey in order do
@@ -16722,7 +16725,7 @@ local qpSub = Instance.new("TextLabel")
 qpSub.Size = UDim2.new(1, -28, 0, 13)
 qpSub.Position = UDim2.fromOffset(14, 24)
 qpSub.BackgroundTransparency = 1
-qpSub.Text = "Safe Quests, All Quests, Other/Side Quests, or lock 1 specific quest"
+qpSub.Text = "Choose a quest category or pin one specific quest"
 qpSub.TextColor3 = THEME.TextMuted
 qpSub.TextSize = 10
 qpSub.TextXAlignment = Enum.TextXAlignment.Left
@@ -16762,11 +16765,21 @@ local QUEST_MODE_LABELS = {
 	Auto = "Safe Quests (Level-Safe)",
 	All = "All Quests (Any Combat Lv)",
 	Side = "Other / Side Quests First",
+	Main = "Main Story Only",
+	SideOnly = "Side Quests Only",
+	Daily = "Daily Quests Only",
+	Weekly = "Weekly Quests Only",
+	Event = "Event Quests Only",
 }
 local qpLabelsById = {
 	Auto = QUEST_MODE_LABELS.Auto,
 	All = QUEST_MODE_LABELS.All,
 	Side = QUEST_MODE_LABELS.Side,
+	Main = QUEST_MODE_LABELS.Main,
+	SideOnly = QUEST_MODE_LABELS.SideOnly,
+	Daily = QUEST_MODE_LABELS.Daily,
+	Weekly = QUEST_MODE_LABELS.Weekly,
+	Event = QUEST_MODE_LABELS.Event,
 }
 
 local function refreshQuestPickerLabel()
@@ -16782,11 +16795,16 @@ local function refreshQuestPickerLabel()
 end
 
 qpBtn.MouseButton1Click:Connect(function()
-	local opts = { "Auto", "All", "Side" }
+	local opts = { "Auto", "All", "Side", "Main", "SideOnly", "Daily", "Weekly", "Event" }
 	qpLabelsById = {
 		Auto = QUEST_MODE_LABELS.Auto,
 		All = QUEST_MODE_LABELS.All,
 		Side = QUEST_MODE_LABELS.Side,
+		Main = QUEST_MODE_LABELS.Main,
+		SideOnly = QUEST_MODE_LABELS.SideOnly,
+		Daily = QUEST_MODE_LABELS.Daily,
+		Weekly = QUEST_MODE_LABELS.Weekly,
+		Event = QUEST_MODE_LABELS.Event,
 	}
 	if type(StoryBot.listSelectableQuests) == "function" then
 		local okL, list = pcall(StoryBot.listSelectableQuests)
@@ -16825,9 +16843,9 @@ table.insert(dashboardRefreshers, (makeCycleRow(
 	storyCfgCard,
 	"story",
 	"Quest Filter Mode",
-	"1-click switch: Safe Quests, All Quests, or Other/Side Quests first",
+	"Select Main, Side, Daily, Weekly or Event; categories never switch to another quest type",
 	"StoryQuestMode",
-	{ "Auto", "All", "Side" },
+	{ "Auto", "All", "Side", "Main", "SideOnly", "Daily", "Weekly", "Event" },
 	function(v)
 		local s = tostring(v or "Auto")
 		if s == "Auto" then
@@ -16837,7 +16855,7 @@ table.insert(dashboardRefreshers, (makeCycleRow(
 		elseif s == "Side" then
 			return "Side / Other"
 		end
-		return "Pinned Quest"
+		return QUEST_MODE_LABELS[s] or "Pinned Quest"
 	end
 )))
 
@@ -19166,7 +19184,7 @@ Diag.runProtected("Boot:CatchBot", function()
 				return "Original Catch Rules"
 			end)
 		table.insert(conns, LocalPlayer:GetAttributeChangedSignal("CatchHuntMode"):Connect(refreshMode))
-		local infoRow = appendCardRow(targetCard, 68)
+		local infoRow = appendCardRow(targetCard, 86)
 		local info = Instance.new("TextLabel")
 		info.Size = UDim2.new(1, -24, 1, -8)
 		info.Position = UDim2.fromOffset(12, 4)
@@ -19175,7 +19193,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		info.TextSize = 10
 		info.TextWrapped = true
 		info.TextXAlignment = Enum.TextXAlignment.Left
-		info.Text = "Pin a patch and choose species below. Selected mode respects Catch Shinies Always. Selected Shiny: Fight (XP) battles normal Eleons; other shinies are skipped. Shiny Hunt Only needs no selection."
+		info.Text = "Pin patches and choose species. Selected respects Catch Shinies Always. Selected Shiny: Fight (XP) battles normals, skips other shinies. Survival: fight normals, auto-catch other shinies, pause only on selected shinies. Shiny Hunt Only needs no selection."
 		info.Parent = infoRow
 		setFont(info, Enum.FontWeight.Medium)
 		registerSearchItem("catch", infoRow, "grass specific selected species shiny hunt only filter run away")
@@ -19730,7 +19748,46 @@ Diag.runProtected("Boot:CatchBot", function()
 		return "Rules"
 	end
 
+	function CatchBot.isSurvivalSelectedShiny(inSurvival)
+		return inSurvival == true and CatchBot.configuredHuntMode() == "SelectedShiny"
+			and (isAutoCatchActive() or LocalPlayer:GetAttribute("SurvivalAutoJoin") == true)
+	end
+
+	function CatchBot.collectSurvivalHuntTargets(pins, targets)
+		local selected = {}
+		if type(pins) ~= "table" or type(targets) ~= "table" then return selected end
+		for patchId, pinned in pairs(pins) do
+			local choices = targets[patchId]
+			if pinned == true and type(choices) == "table" then
+				for species, on in pairs(choices) do
+					if on == true and type(species) == "string" then selected[species:lower()] = true end
+				end
+			end
+		end
+		return selected
+	end
+
+	function CatchBot.survivalShinyDecision(shiny, selected)
+		if type(shiny) ~= "boolean" then return nil, false end
+		-- Every shiny is protected, but only selected shinies qualify for the usual
+		-- manual pause. Every normal encounter is a defeat/XP task, not a Run.
+		return shiny, shiny and selected == true
+	end
+
+	StoryBot.questBattleActions = setmetatable({}, { __mode = "k" })
+	function StoryBot.getQuestBattleAction(session)
+		if not isAutoStorylineActive() or session == nil then return nil end
+		local action = StoryBot.questBattleActions[session]
+		if action == nil and storyLoopBusy and StoryBot.pendingQuestBattleAction ~= nil then
+			action = StoryBot.pendingQuestBattleAction
+			StoryBot.questBattleActions[session] = action
+		end
+		return action
+	end
+
 	function CatchBot.activeHuntMode()
+		local session = ClientBattleSession.current()
+		if StoryBot.getQuestBattleAction(session) ~= nil then return "Rules" end
 		-- Keep special Survival encounters and standalone Story/protection battles on the existing rules.
 		if not isAutoCatchActive() then return "Rules" end
 		if typeof(HealBot) == "table" and type(HealBot.isInActiveSurvivalRun) == "function" and HealBot.isInActiveSurvivalRun() then
@@ -21256,19 +21313,64 @@ Diag.runProtected("Boot:CatchBot", function()
 		end
 
 		local huntMode = CatchBot.activeHuntMode()
+		local questAction = StoryBot.getQuestBattleAction(session)
+		local survivalSelected = CatchBot.isSurvivalSelectedShiny(inSurvWild)
+			and not CatchBot.isUncatchableBattle(window, view, session, inSurvWild)
+		if survivalSelected then
+			huntMode = "Rules"
+			questAction = nil
+			forcedSpecies = nil
+			storyFightFallback = true
+		end
+		if questAction == "catch" then forcedSpecies = "*" end
+		if questAction == "wild" then forcedSpecies = nil; storyFightFallback = true end
 		local huntTargets = nil
-		if huntMode == "Selected" or huntMode == "SelectedShiny" then
+		if survivalSelected then
+			huntTargets = CatchBot.collectSurvivalHuntTargets(CatchBot.selectedPatchIds, CatchBot.readHuntTargets())
+		elseif huntMode == "Selected" or huntMode == "SelectedShiny" then
 			huntTargets = CatchBot.getActiveHuntTargets()
 		end
 		local qualifyingTargets = {}
 		local targetSummaries = {}
 		local evaluatedAll = {}
+		if (questAction ~= nil or survivalSelected) and #standingFoes == 0 then
+			CatchBot.setStatus("Waiting for encounter details")
+			return "HUNT_WAIT_DATA"
+		end
 		for _, fid in standingFoes do
+			if questAction ~= nil or survivalSelected then
+				local qFoe = view.Eleons[fid]
+				if qFoe == nil or typeof(qFoe.Seen) ~= "table" or typeof(qFoe.Seen.Species) ~= "string" or qFoe.Seen.Species == "" then
+					CatchBot.setStatus(if survivalSelected then "Survival: waiting for species details" else "Quest: waiting for species details")
+					return "HUNT_WAIT_DATA"
+				end
+			end
 			if huntMode ~= "Rules" and view.Eleons[fid] == nil then
 				CatchBot.setStatus("Hunt filter: waiting for encounter details")
 				return "HUNT_WAIT_DATA"
 			end
-			local match, reason, meta = CatchBot.evaluateFoeTarget(view, fid, session, huntMode, huntTargets)
+			local match, reason, meta = CatchBot.evaluateFoeTarget(view, fid, session, if survivalSelected then "ShinyOnly" else huntMode, huntTargets)
+			if survivalSelected then
+				local selected = huntTargets[string.lower(tostring(meta.species or ""))] == true
+				local catchDecision, pauseMatch = CatchBot.survivalShinyDecision(meta.shiny, selected)
+				if catchDecision == nil or meta.huntPending == true then
+					CatchBot.setStatus("Survival: waiting for shiny details")
+					return "HUNT_WAIT_DATA"
+				end
+				match = catchDecision
+				meta.survivalPauseMatch = pauseMatch
+				meta.needsHiddenPassiveScout = false
+				reason = if pauseMatch then "Selected Survival shiny" elseif match then "Unselected Survival shiny (auto-catch)" else "Survival defeat"
+			end
+			if questAction == "wild" then
+				if typeof(meta.shiny) ~= "boolean" then
+					CatchBot.setStatus("Quest defeat: waiting for shiny details")
+					return "HUNT_WAIT_DATA"
+				end
+				match = meta.shiny == true
+				reason = if match then "SHINY (protected during quest)" else "Quest defeat"
+				meta.needsHiddenPassiveScout = false
+			end
 			if huntMode == "Rules" and not match and typeof(forcedSpecies) == "string" and forcedSpecies ~= "" then
 				if forcedSpecies == "*" or string.lower(tostring(meta.species or "")) == string.lower(forcedSpecies) then
 					match = true
@@ -21376,7 +21478,8 @@ Diag.runProtected("Boot:CatchBot", function()
 						hit = (m.shiny == true) or (rRank >= (RARITY_RANK["Rare"] or 2))
 					end
 				end
-				if hit and (huntMode == "Rules" or rec.match == true) then
+				local allowPause = if survivalSelected then m.survivalPauseMatch == true else (huntMode == "Rules" or rec.match == true)
+				if hit and allowPause then
 					pauseHit = rec
 					if m.shiny and m.hasHiddenPassive then
 						pauseReason = "SHINY + HIDDEN PASSIVE (" .. tostring(m.hiddenPassiveName or "YES") .. ")"
@@ -21441,7 +21544,7 @@ Diag.runProtected("Boot:CatchBot", function()
 			local lqrScout = if typeof(StoryBot) == "table" and type(StoryBot.getLiveQuestBattleRules) == "function" then StoryBot.getLiveQuestBattleRules() else nil
 			local blockScoutSwap = lqrScout ~= nil and (lqrScout.noSwitch == true or lqrScout.distinctLeads == true)
 			local scoutPayload, wantedScout = nil, false
-			if huntMode == "Rules" and not blockScoutSwap then
+			if huntMode == "Rules" and not blockScoutSwap and questAction ~= "wild" and not survivalSelected then
 				scoutPayload, wantedScout = CatchBot.tryBuildHiddenPassiveScoutPayload(window, session, view, evaluatedAll, standingFoes)
 			end
 			if scoutPayload ~= nil then
@@ -21499,7 +21602,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		-- Safety check: do we have ANY usable legal plate for the primary catch target?
 		-- V10.5.1: If Manual Pause on Hidden Passive is active and a qualifying target's passive is still unknown,
 		-- scout with Mind Meld first (when a Mind Meld holder is in party) before weakening/throwing plates so we can pause if Hidden!
-		if pauseHiddenOn and #qualifyingTargets > 0 and type(CatchBot.tryBuildHiddenPassiveScoutPayload) == "function" then
+		if pauseHiddenOn and not survivalSelected and #qualifyingTargets > 0 and type(CatchBot.tryBuildHiddenPassiveScoutPayload) == "function" then
 			local lqrHpPause = if typeof(StoryBot) == "table" and type(StoryBot.getLiveQuestBattleRules) == "function" then StoryBot.getLiveQuestBattleRules() else nil
 			local blockHpPauseScout = lqrHpPause ~= nil and (lqrHpPause.noSwitch == true or lqrHpPause.distinctLeads == true)
 			if not blockHpPauseScout then
@@ -21550,6 +21653,10 @@ Diag.runProtected("Boot:CatchBot", function()
 						end
 					end
 				end)
+			end
+			if survivalSelected and primary.meta.shiny == true then
+				CatchBot.setStatus("Survival shiny: no legal capture plate; safety pause")
+				return "HOLD_OUT_OF_PLATES"
 			end
 			if hasPlatesInBag and huntMode ~= "Rules" then
 				CatchBot.setStatus("Hunt target has no legal plate; handle this encounter manually")
@@ -28189,7 +28296,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		survCard,
 		"survival",
 		"Auto Join Survival",
-		"Creates solo party on eligible routes (G1_1/G1_2/G1_3), readies up, joins ally fights & auto-battles Survival waves",
+		"Creates a party, readies up and starts Survival before queued world tasks; other tasks resume once the run begins",
 		"SurvivalAutoJoin"
 	)
 	createToggleRow(
@@ -28203,7 +28310,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		survCard,
 		"survival",
 		"Auto Ready in Survival Lobby",
-		"Sends Ready automatically whenever you are waiting in a Survival lobby",
+		"Readies up in the Survival lobby before queued NPC, Apex or chest tasks",
 		"SurvivalAutoReady"
 	)
 	createToggleRow(
@@ -29546,7 +29653,9 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		return nil
 	end
 
-	local function tryPressSurvivalStartOrReadyButton(preferStart)
+	local function tryPressSurvivalStartOrReadyButton(preferStart, allowReady, allowStart)
+		if allowReady == nil then allowReady = true end
+		if allowStart == nil then allowStart = true end
 		local now = os.clock()
 		if now - lastLobbyUiClickAt < 2.2 then
 			return false
@@ -29570,7 +29679,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 				end
 			end
 		end
-		if preferStart and startBtn ~= nil then
+		if allowStart and preferStart and startBtn ~= nil then
 			if clickGuiButton(startBtn) then
 				lastLobbyUiClickAt = now
 				setSurvStatus("Pressed Start: " .. tostring(if startTxt ~= "" then startTxt else startBtn.Name))
@@ -29578,7 +29687,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 				return true
 			end
 		end
-		if readyBtn ~= nil then
+		if allowReady and readyBtn ~= nil then
 			if clickGuiButton(readyBtn) then
 				lastLobbyUiClickAt = now
 				setSurvStatus("Pressed Ready: " .. tostring(if readyTxt ~= "" then readyTxt else readyBtn.Name))
@@ -29586,7 +29695,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 				return true
 			end
 		end
-		if startBtn ~= nil then
+		if allowStart and startBtn ~= nil then
 			if clickGuiButton(startBtn) then
 				lastLobbyUiClickAt = now
 				setSurvStatus("Pressed Start: " .. tostring(if startTxt ~= "" then startTxt else startBtn.Name))
@@ -29673,6 +29782,45 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		return mapId == "G1_1_Forest_1" or mapId == "G1_2_Forest" or mapId == "G1_3_Cave_Boss"
 	end
 
+	function SurvivalBot.getLobbyParty(snap)
+		if type(snap) ~= "table" then return nil end
+		local raw = snap.CurrentParty or snap.Party
+		if not raw and snap.PartyId ~= nil then raw = snap end
+		if type(raw) ~= "table" or next(raw) == nil then return nil end
+		if raw.PartyId ~= nil or raw.Id ~= nil or (type(raw.Members) == "table" and next(raw.Members) ~= nil) then
+			return raw
+		end
+		return nil
+	end
+
+	function SurvivalBot.shouldReserveLobby(autoJoin, autoReady, inRun, eligible, hasParty, pendingAdvance)
+		if inRun then return false end
+		if hasParty and (autoJoin or autoReady) then return true end
+		-- An explicit between-run route advance still gets its existing opportunity
+		-- to finish objectives, but never interrupts an already-created lobby.
+		return autoJoin == true and eligible == true and pendingAdvance ~= true
+	end
+
+	function SurvivalBot.isLobbyReserved()
+		if SurvivalBot.lobbyReserved ~= true then return false end
+		if LocalPlayer:GetAttribute("SurvivalAutoJoin") ~= true
+			and (LocalPlayer:GetAttribute("SurvivalAutoReady") == false or SurvivalBot.getLobbyParty(SurvivalBot.lastPartySnapshot) == nil) then
+			return false
+		end
+		if type(HealBot.isInActiveSurvivalRun) == "function" and HealBot.isInActiveSurvivalRun() then return false end
+		return true
+	end
+
+	function SurvivalBot.updateLobbyReservation(autoJoin, autoReady, inRun, mapId)
+		local old = SurvivalBot.lobbyReserved == true
+		local hasParty = SurvivalBot.getLobbyParty(SurvivalBot.lastPartySnapshot) ~= nil
+		SurvivalBot.lobbyReserved = SurvivalBot.shouldReserveLobby(autoJoin, autoReady, inRun,
+			isRouteSurvivalEligible(mapId), hasParty, SurvivalBot.pendingAdvanceAfterExit)
+		if old ~= SurvivalBot.lobbyReserved then
+			logSurv("INFO", if SurvivalBot.lobbyReserved then "Lobby priority reserved: pausing queued world tasks until Survival starts" else "Lobby priority released: normal world task queue resumes")
+		end
+	end
+
 	if statePushNode ~= nil then
 		table.insert(conns, statePushNode:connect(function(snap)
 			if not isAliveRun() or typeof(snap) ~= "table" then
@@ -29756,7 +29904,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 			pcall(function()
 				local now = os.clock()
 				local okD, pdata = pcall(PlayerData.Find, LocalPlayer)
-				local inSurvival = okD and pdata ~= nil and HealBot.hasEphemeralTag(pdata, PlayerStats.IN_SURVIVAL_MODE)
+				if not okD or pdata == nil then return end
+				local inSurvival = HealBot.hasEphemeralTag(pdata, PlayerStats.IN_SURVIVAL_MODE)
 				local inBattle = (ClientBattleSession.current() ~= nil)
 				if not inBattle and Diag.battleAi.pendingLeadRestore ~= nil and type(Diag.battleAi.tryRestoreMainLeadIfReady) == "function" then
 					pcall(Diag.battleAi.tryRestoreMainLeadIfReady, false)
@@ -29790,6 +29939,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 					lastReadyTryAt = 0
 					lastStartTryAt = 0
 					readySinceAt = 0
+					lastLobbyUiClickAt = 0
+					SurvivalBot.lastPartySnapshot = nil
 					lastSummaryTryAt = 0
 					SurvivalBot.summaryClickTries = 0
 					SurvivalBot.revivalFirstSeenAt = 0
@@ -29817,6 +29968,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 
 				local wantAutoJoin = LocalPlayer:GetAttribute("SurvivalAutoJoin") == true
 				local wantAutoReady = LocalPlayer:GetAttribute("SurvivalAutoReady") ~= false
+				if inSurvival then SurvivalBot.pendingAdvanceAfterExit = false end
+				SurvivalBot.updateLobbyReservation(wantAutoJoin, wantAutoReady, inSurvival, mapId)
 				local wantVoteOrFocus = (LocalPlayer:GetAttribute("SurvivalAutoVoteCard") == true) or (LocalPlayer:GetAttribute("SurvivalAutoFocus") == true)
 
 				-- 0) Periodically refresh live snapshots (including DURING battle for card votes, and after dying for requeue!)
@@ -29845,6 +29998,9 @@ Diag.runProtected("Boot:SurvivalBot", function()
 						SurvivalBot.lastPartySnapshot = pSnap
 					end
 				end
+
+				-- Re-evaluate after party polling so an already-open lobby wins over queued tasks.
+				SurvivalBot.updateLobbyReservation(wantAutoJoin, wantAutoReady, inSurvival, mapId)
 
 				-- 1) Auto close Survival summary screen (OK) whenever it appears, even before tag clears
 				if Diag.isHubPaused() then
@@ -29923,7 +30079,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 				end
 
 				-- 3B) Optional: After Survival ends (even if AutoJoin is OFF!), verify route objectives & advance/wrap (G1_1 -> G1_2 -> G1_3 -> G1_1)
-				if not inSurvival and not inBattle and SurvivalBot.pendingAdvanceAfterExit == true then
+				if not inSurvival and not inBattle and SurvivalBot.pendingAdvanceAfterExit == true
+					and not SurvivalBot.isLobbyReserved() then
 					if LocalPlayer:GetAttribute("WorldMultiRouteEnabled") == false or LocalPlayer:GetAttribute("SurvivalAdvanceRouteOnEnd") ~= true then
 						SurvivalBot.pendingAdvanceAfterExit = false
 					else
@@ -29976,16 +30133,16 @@ Diag.runProtected("Boot:SurvivalBot", function()
 				end
 
 				local pSnap = SurvivalBot.lastPartySnapshot
-				local rawParty = if typeof(pSnap) == "table" then (pSnap.CurrentParty or pSnap.Party or (if pSnap.PartyId ~= nil then pSnap else nil)) else nil
-				local partyObj = nil
-				if typeof(rawParty) == "table" and next(rawParty) ~= nil then
-					if rawParty.PartyId ~= nil or rawParty.Id ~= nil or (typeof(rawParty.Members) == "table" and next(rawParty.Members) ~= nil) then
-						partyObj = rawParty
-					end
-				end
+				local partyObj = SurvivalBot.getLobbyParty(pSnap)
 				local inParty = (partyObj ~= nil)
 
-				if not inSurvival and not inBattle and (wantAutoJoin or inParty) then
+				-- Do not interrupt actual battles or a heal, but never let ready/queued
+				-- Apex, NPC or chest work prevent a reserved lobby from starting.
+				if not inSurvival and not inBattle and (wantAutoJoin or inParty) and (HealBot.isHealingNow or HealBot.isWarpHealingNow) then
+					setSurvStatus("Survival lobby: waiting for active heal")
+					return
+				end
+				if not inSurvival and not inBattle and (wantAutoJoin or inParty) and not SurvivalBot.isLobbyReserved() then
 					local betweenBlocker = SurvivalBot.getBetweenRunBlocker(mapId)
 					if betweenBlocker ~= nil then
 						setSurvStatus(betweenBlocker)
@@ -30008,7 +30165,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 
 				if wantAutoJoin and not inSurvival and not inParty and not inBattle then
 					-- If a lobby menu is already open with Ready/Start, click it directly!
-					if tryPressSurvivalStartOrReadyButton(true) then
+					if tryPressSurvivalStartOrReadyButton(true, wantAutoReady, true) then
+						lastPartyPollAt = 0
 						return
 					end
 					if partyActNode ~= nil and now - lastCreateTryAt >= 6 then
@@ -30039,10 +30197,11 @@ Diag.runProtected("Boot:SurvivalBot", function()
 					local amReady = false
 					local memberCount = 0
 					if typeof(members) == "table" then
-						for _, mem in members do
+						for memberKey, mem in members do
 							if typeof(mem) == "table" then
 								memberCount = memberCount + 1
-								if mem.UserId == LocalPlayer.UserId or mem.UserKey == tostring(LocalPlayer.UserId) then
+								if tostring(mem.UserId) == tostring(LocalPlayer.UserId) or tostring(mem.UserKey) == tostring(LocalPlayer.UserId)
+									or (typeof(memberKey) == "string" and memberKey == tostring(LocalPlayer.UserId)) then
 									amReady = (mem.Ready == true)
 								end
 							end
@@ -30053,8 +30212,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 						if now - lastReadyTryAt >= 4 then
 							lastReadyTryAt = now
 							setSurvStatus("Readying up in Survival lobby...")
-							local sentReady = false
-							if readyReqNode ~= nil then
+							local sentReady = tryPressSurvivalStartOrReadyButton(false, true, false)
+							if not sentReady and readyReqNode ~= nil then
 								local okR, r1, r2 = pcall(function()
 									local req = readyReqNode:request()
 									req:Timeout(6, function() end)
@@ -30067,7 +30226,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 								end
 							end
 							if not sentReady then
-								tryPressSurvivalStartOrReadyButton(false)
+								logSurv("WARN", "Ready not confirmed; refreshing party and retrying")
 							end
 							lastPartyPollAt = 0
 							return
@@ -30079,7 +30238,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 						end
 						if wantAutoJoin then
 							-- Actively press Start (GUI button + optional Start remote + validated party Start action)
-							if tryPressSurvivalStartOrReadyButton(true) then
+							if tryPressSurvivalStartOrReadyButton(true, false, true) then
 								lastStartTryAt = now
 								lastPartyPollAt = 0
 								return
@@ -37560,7 +37719,7 @@ handleBattleWindow = function(session, window)
 	local matFarmActive = (Diag.materialFarmBusy == true)
 	local matFarmControl = matFarmActive and not chestEscapeControl
 	local matFarmApex = isWild and matFarmControl and isCurrentApexBattle(window, initialView, session)
-	local wildCatchControl = isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and (isAnyCatchBotActive() or matFarmControl)
+	local wildCatchControl = isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and (isAnyCatchBotActive() or matFarmControl or CatchBot.isSurvivalSelectedShiny(inSurvRunInit))
 	local storyControl = isAutoStorylineActive() and not chestEscapeControl and not apexFightControl and not matFarmApex and not npcControl and not wildCatchControl
 	local survivalControl = (LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and inSurvRunInit and not chestEscapeControl and not apexFightControl and not matFarmApex and not npcControl and not wildCatchControl and not storyControl
 	local wildNpcFallbackControl = isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and not isAnyCatchBotActive() and not storyControl and not survivalControl and (isAutoDefeatActive() or matFarmControl)
@@ -37624,7 +37783,7 @@ handleBattleWindow = function(session, window)
 		matFarmActive = (Diag.materialFarmBusy == true)
 		matFarmControl = matFarmActive and not chestEscapeControl
 		matFarmApex = isWild and matFarmControl and isCurrentApexBattle(window, curView, session)
-		wildCatchControl = isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and (isAnyCatchBotActive() or matFarmControl)
+		wildCatchControl = isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and (isAnyCatchBotActive() or matFarmControl or CatchBot.isSurvivalSelectedShiny(inSurvRunNow))
 		storyControl = isAutoStorylineActive() and not chestEscapeControl and not apexFightControl and not matFarmApex and not npcControl and not wildCatchControl
 		survivalControl = (LocalPlayer:GetAttribute("SurvivalAutoJoin") == true) and inSurvRunNow and not chestEscapeControl and not apexFightControl and not matFarmApex and not npcControl and not wildCatchControl and not storyControl
 		wildNpcFallbackControl = isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and not isAnyCatchBotActive() and not storyControl and not survivalControl and (isAutoDefeatActive() or matFarmControl)
@@ -37641,7 +37800,12 @@ handleBattleWindow = function(session, window)
 				effectiveStoryCatch = "*"
 			end
 		end
-		local storyFightFallback = (isAutoStorylineActive() and (storyLoopBusy or StoryBot.hasActiveWork == true)) or matFarmControl
+		local questAction = StoryBot.getQuestBattleAction(session)
+		if isWild and not chestEscapeControl and not apexFightControl and not matFarmApex and questAction ~= nil then
+			wildCatchControl = true
+			effectiveStoryCatch = if questAction == "catch" then "*" else nil
+		end
+		local storyFightFallback = (isAutoStorylineActive() and (storyLoopBusy or StoryBot.hasActiveWork == true or questAction ~= nil)) or matFarmControl
 		-- V10.0.21: Inside ANY active Survival run (even manual runs without SurvivalAutoJoin), NEVER flee unwanted wilds (3 escapes = instant run end)!
 		if not storyFightFallback and inSurvRunNow then
 			storyFightFallback = true
@@ -42012,6 +42176,7 @@ do
 	end
 
 	function CatchBot.shouldAutoHopRoutesNow(now, curMapId)
+		if type(SurvivalBot.isLobbyReserved) == "function" and SurvivalBot.isLobbyReserved() then return false end
 		if LocalPlayer:GetAttribute("WorldMultiRouteEnabled") == false then
 			return false
 		end
@@ -43127,7 +43292,7 @@ Diag.runProtected("Boot:StoryBot", function()
 			return true
 		end
 		local mode = tostring(selectedMode or LocalPlayer:GetAttribute("StoryQuestMode") or "Auto")
-		if mode ~= "Auto" and mode ~= "All" and mode ~= "Side" and mode ~= activeJobId then
+		if mode ~= "Auto" and mode ~= "All" and mode ~= "Side" and mode ~= "SideOnly" and mode ~= activeJobId then
 			return true
 		end
 		local pd = pdata
@@ -43197,6 +43362,77 @@ Diag.runProtected("Boot:StoryBot", function()
 		end
 	end
 
+	-- Category selection is independent from in-game tracking. Unknown buckets are
+	-- deliberately kept separate, rather than guessed to be daily or event quests.
+	function StoryBot.questCategory(def, parent, qid, isStory, isSide)
+		local event, weekly, daily, bucket = false, false, false, false
+		local function inspect(value)
+			if type(value) ~= "string" then return end
+			local low = value:lower():gsub("[%s_%-]", "")
+			if low:find("^event") or low == "seasonal" then event = true
+			elseif low:find("^weekly") or low == "week" then weekly = true
+			elseif low:find("^daily") or low == "day" then daily = true end
+		end
+		local function inspectDef(d)
+			if type(d) ~= "table" then return end
+			inspect(d.questId)
+			inspect(d.bucket)
+			if d.bucket ~= nil and d.bucket ~= "" then bucket = true end
+			if type(d.tags) == "table" then
+				for _, tag in ipairs(d.tags) do inspect(tag) end
+			end
+			if d.story == true then isStory = true end
+		end
+		inspect(qid)
+		inspectDef(def)
+		inspectDef(parent)
+		if event then return "Event" end
+		if weekly then return "Weekly" end
+		if daily then return "Daily" end
+		if isStory then return "Main" end
+		if isSide then return "SideOnly" end
+		if bucket or (type(def) ~= "table" and type(parent) ~= "table") then return "Other" end
+		return "SideOnly"
+	end
+
+	function StoryBot.isQuestCategoryMode(mode)
+		return mode == "Main" or mode == "SideOnly" or mode == "Daily" or mode == "Weekly" or mode == "Event"
+	end
+
+	function StoryBot.questModeMatches(mode, qid, parentId, category)
+		if mode == "Auto" or mode == "All" or mode == "Side" or mode == "__LIST_ALL__" then return true end
+		if StoryBot.isQuestCategoryMode(mode) then return category == mode end
+		return qid == mode or parentId == mode
+	end
+
+	-- Only allow generic markerless repeatable tasks when the wording identifies
+	-- an unrestricted objective. More specific tasks need their real quest marker.
+	function StoryBot.genericQuestAction(def, title, qid)
+		local source
+		if type(def) == "table" then
+			for _, key in ipairs({"objectiveText", "description"}) do
+				if type(def[key]) == "string" and def[key]:match("%S") then
+					source = def[key]
+					break
+				end
+			end
+		end
+		local function classify(raw)
+			if type(raw) ~= "string" then return nil end
+			local t = raw:gsub("(%l)(%u)", "%1 %2"):lower():gsub("[_%-]+", " "):gsub("[%p]", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+			t = t:gsub("^event daily ", ""):gsub("^event weekly ", ""):gsub("^event ", ""):gsub("^daily ", ""):gsub("^weekly ", "")
+			t = t:gsub("^catch ", "capture "):gsub("^beat ", "defeat ")
+			t = t:gsub("(%a)(%d)", "%1 %2"):gsub("(%d)(%a)", "%1 %2")
+			t = t:gsub(" %d+$", ""):gsub(" %d+ ", " "):gsub(" any ", " ")
+			if t == "capture eleons" or t == "capture wild eleons" or t == "capture eleon" then return "catch" end
+			if t == "defeat wild eleons" or t == "defeat wild eleon" or t == "win wild battles" then return "wild" end
+			if t == "defeat trainers" or t == "defeat keepers" or t == "win trainer battles" or t == "win keeper battles" then return "trainer" end
+			return nil
+		end
+		if source ~= nil then return classify(source) end
+		return classify(title) or classify(qid)
+	end
+
 	local function buildQuestCandidates(pdata, mapId, questModeOverride)
 		local team = StoryBot.getTeamPowerSummary(pdata)
 		local listAllForPicker = (questModeOverride == "__LIST_ALL__")
@@ -43237,9 +43473,12 @@ Diag.runProtected("Boot:StoryBot", function()
 			if typeof(qid) ~= "string" or qid == "" or seenIds[qid] then
 				return
 			end
-			seenIds[qid] = true
 			local qDef = if QuestDefs ~= nil then QuestDefs.find(qid) else nil
 			local parentDef = if qDef ~= nil and typeof(qDef.parentQuestId) == "string" and QuestDefs ~= nil then QuestDefs.find(qDef.parentQuestId) else nil
+			local category = StoryBot.questCategory(qDef, parentDef, qid, isStory,
+				isSideQuestDef(qDef) or isSideQuestDef(parentDef) or isRouteJobDef(qDef) or isRouteJobDef(parentDef))
+			if not listAllForPicker and not StoryBot.questModeMatches(selectedMode, qid, qDef and qDef.parentQuestId, category) then return end
+			seenIds[qid] = true
 			local resolvedMarker = marker
 			if resolvedMarker == nil and qDef ~= nil and typeof(qDef.mapId) == "string" and qDef.mapId ~= "" and qDef.mapId ~= mapId then
 				local allowedDest = true
@@ -43333,7 +43572,7 @@ Diag.runProtected("Boot:StoryBot", function()
 					or (stickyParent ~= nil and (qid == stickyParent or (qDef ~= nil and qDef.parentQuestId == stickyParent))))
 			local isRouteJob = isRouteJobDef(qDef) or isRouteJobDef(parentDef)
 			local isSideTag = isSideQuestDef(qDef) or isSideQuestDef(parentDef)
-			local isBucket = (qDef ~= nil and qDef.bucket ~= nil)
+			local isBucket = (qDef ~= nil and qDef.bucket ~= nil) or (parentDef ~= nil and parentDef.bucket ~= nil) or category == "Daily" or category == "Weekly" or category == "Event"
 			local isRouteOptional = (qDef ~= nil and typeof(qDef.tags) == "table" and table.find(qDef.tags, "ROUTE_OPTIONAL") ~= nil)
 				or (parentDef ~= nil and typeof(parentDef.tags) == "table" and table.find(parentDef.tags, "ROUTE_OPTIONAL") ~= nil)
 			-- V9.1.34: Marin cannot be challenged for A1_Town_FlowerGate until A1_Gym_Start + A1_Gym_Puzzle finish!
@@ -43346,14 +43585,28 @@ Diag.runProtected("Boot:StoryBot", function()
 				end
 			end
 			-- V8.0.5: Side / Other mode treats true SIDE quests + Route NPC Requests (ROUTE_JOB / ROUTE_OPTIONAL) as side quests, NOT untracked EventDaily bucket quests!
-			local isSideOrJob = isSideTag or isRouteJob or (not (isStory == true) and not isBucket)
+			local isSideOrJob = not isBucket and (isSideTag or isRouteJob or not (isStory == true))
+			local recurring = category == "Daily" or category == "Weekly" or category == "Event"
+			local questAction = nil
+			if recurring and resolvedMarker == nil and not hasAutoPartyAction and not isUnautomatable then
+				questAction = StoryBot.genericQuestAction(qDef, title, qid)
+				if questAction == nil then
+					isUnautomatable = true
+					unautomatableReason = "No supported objective or quest marker"
+				elseif not isAutoStoryAllowGrind() then
+					isUnautomatable = true
+					unautomatableReason = "Allow Story Catch / Grind Battles is OFF"
+				end
+			end
 			table.insert(candidates, {
+				category = category,
+				questAction = questAction,
 				questId = qid,
 				parentQuestId = if qDef ~= nil and typeof(qDef.parentQuestId) == "string" and qDef.parentQuestId ~= "" then qDef.parentQuestId else nil,
 				displayName = title,
 				marker = resolvedMarker,
 				hasMarker = resolvedMarker ~= nil,
-				hasCombatAction = isCombatOrCatchTitle(title .. " " .. qid),
+				hasCombatAction = questAction ~= nil or isCombatOrCatchTitle(title .. " " .. qid),
 				hasAutoPartyAction = hasAutoPartyAction,
 				req = req,
 				isUnautomatable = isUnautomatable,
@@ -43398,7 +43651,12 @@ Diag.runProtected("Boot:StoryBot", function()
 							local okTr, resTr = pcall(QuestState.isTracked, pdata, qid)
 							isExplicitTracked = okTr and resTr == true
 						end
-						if isBucketQuest and not isExplicitTracked and selectedMode ~= qid and not listAllForPicker then
+						local parentDef = if typeof(qDef.parentQuestId) == "string" then QuestDefs.find(qDef.parentQuestId) else nil
+						local category = StoryBot.questCategory(qDef, parentDef, qid, qDef.story == true, false)
+						local recurring = category == "Daily" or category == "Weekly" or category == "Event"
+						local explicitMatch = (selectedMode == qid or selectedMode == qDef.parentQuestId
+							or (StoryBot.isQuestCategoryMode(selectedMode) and selectedMode == category))
+						if (isBucketQuest or recurring) and not isExplicitTracked and not explicitMatch and not listAllForPicker then
 							continue
 						end
 						local pickedM = nil
@@ -43522,7 +43780,7 @@ Diag.runProtected("Boot:StoryBot", function()
 		-- 3B) V8.0.5 / V9.1.31: Scan true SIDE quest giver volumes (SideQuestGiverVolume / QuestGiverOffers) on current map!
 		local stackSideOn = (LocalPlayer:GetAttribute("StoryStackSideQuests") ~= false)
 			and (LocalPlayer:GetAttribute("AutoStorySkipDialog") ~= false)
-			and (selectedMode == "Auto" or selectedMode == "All" or selectedMode == "Side")
+			and (selectedMode == "Auto" or selectedMode == "All" or selectedMode == "Side" or selectedMode == "SideOnly")
 			and not listAllForPicker
 		local QGOffers = StoryBot.QuestGiverOffers
 		if SideQuestOffer ~= nil and QGOffers ~= nil and type(QGOffers.findVolumeOffer) == "function" and typeof(mapId) == "string" and mapId ~= "" then
@@ -43682,11 +43940,12 @@ Diag.runProtected("Boot:StoryBot", function()
 				then string.format(" [Req Lv.%d • Locked]", c.reqPlayerLevel)
 				elseif c.estLevel > 0 then string.format(" [Lv.%d%s]", c.estLevel, if c.combatTooHigh then " • High" else "")
 				else " [Safe]"
-			local typeTag = if c.isBucket then " (Daily/Event)" elseif c.isSideOrJob then " (Side)" else ""
+			local typeTag = " (" .. (if c.category == "SideOnly" then "Side" else c.category or "Other") .. ")"
 			local trTag = if c.isTracked then " ★" else ""
+			local manualTag = if c.isUnautomatable then " [Manual]" else ""
 			table.insert(out, {
 				questId = c.questId,
-				label = c.displayName .. typeTag .. lvTag .. trTag,
+				label = c.displayName .. typeTag .. lvTag .. manualTag .. trTag,
 				tooHigh = c.tooHigh,
 				estLevel = c.estLevel,
 			})
@@ -43874,9 +44133,9 @@ Diag.runProtected("Boot:StoryBot", function()
 		local function scanUnautomatableTags(tagList)
 			if typeof(tagList) ~= "table" then return end
 			for _, tg in tagList do
-				if typeof(tg) == "string" and string.sub(tg, 1, 15) == "HATCH_TRAINING:" then
+				if typeof(tg) == "string" and string.sub(tg, 1, #"HATCH_TRAINING:") == "HATCH_TRAINING:" then
 					req.isUnautomatable = true
-					req.unautomatableReason = "Hatch eggs in Incubator"
+					req.unautomatableReason = "Manual hatch required at Incubator (auto-hatch not available)"
 					return
 				end
 			end
@@ -43891,7 +44150,7 @@ Diag.runProtected("Boot:StoryBot", function()
 					or string.find(cCond, "QuestTrainedHatchlings", 1, true) ~= nil
 					or string.find(cCond, "NumEggsEverHatched", 1, true) ~= nil then
 					req.isUnautomatable = true
-					req.unautomatableReason = "Hatch eggs in Incubator"
+					req.unautomatableReason = "Manual hatch required at Incubator (auto-hatch not available)"
 				elseif string.find(cCond, "TotalMinutesPlayed", 1, true) ~= nil
 					or string.find(cCond, "TotalRollingDaysPlayed", 1, true) ~= nil then
 					req.isUnautomatable = true
@@ -43950,7 +44209,7 @@ Diag.runProtected("Boot:StoryBot", function()
 		for _, tok in tokens do
 			if tok == "QuestHatchlings" or tok == "QuestTrainedHatchlings" or tok == "NumEggsEverHatched" then
 				req.isUnautomatable = true
-				req.unautomatableReason = "Hatch eggs in Incubator"
+				req.unautomatableReason = "Manual hatch required at Incubator (auto-hatch not available)"
 			elseif tok == "TotalMinutesPlayed" or tok == "TotalRollingDaysPlayed" then
 				req.isUnautomatable = true
 				req.unautomatableReason = "Passive playtime/login quest"
@@ -45935,17 +46194,7 @@ Diag.runProtected("Boot:StoryBot", function()
 		local candidates, team = buildQuestCandidates(pdata, mapId, selectedMode)
 		local picked = nil
 
-		if selectedMode ~= "Auto" and selectedMode ~= "All" and selectedMode ~= "Side" then
-			for _, c in candidates do
-				if c.questId == selectedMode then
-					picked = c
-					break
-				end
-			end
-		end
-		if picked == nil then
-			picked = candidates[1]
-		end
+		picked = candidates[1] -- strictly filtered in buildQuestCandidates
 
 		if picked ~= nil then
 			local m = picked.marker
@@ -45962,7 +46211,7 @@ Diag.runProtected("Boot:StoryBot", function()
 				elseif picked.combatTooHigh then string.format("Need Lv.%d for %s (Team Lv.%d)", picked.estLevel, picked.displayName, team.bestLevel)
 				elseif tgtLbl ~= "" then string.format("%s [%s: %s]%s", picked.displayName, kindLbl, tgtLbl, lvSuffix)
 				else (picked.displayName .. lvSuffix)
-			local isAutoMode = (selectedMode == "Auto" or selectedMode == "All" or selectedMode == "Side")
+			local isAutoMode = (selectedMode == "Auto" or selectedMode == "All" or selectedMode == "Side" or StoryBot.isQuestCategoryMode(selectedMode))
 			local shouldOverlevelTrain = (not picked.isUnautomatable)
 				and (not picked.waitingForNight)
 				and (not picked.isStuck)
@@ -45979,6 +46228,8 @@ Diag.runProtected("Boot:StoryBot", function()
 				and (not (shouldOverlevelTrain and LocalPlayer:GetAttribute("StoryTrainUnderleveled") == false))
 			cachedPlan = {
 				claimableCount = claimableCount,
+				category = picked.category,
+				questAction = picked.questAction,
 				summaryText = sumTxt,
 				marker = m,
 				questId = picked.questId,
@@ -46059,12 +46310,13 @@ Diag.runProtected("Boot:StoryBot", function()
 					Diag.storyBattleRules.mustKoSpecies = mkSetLive
 				end
 			end
+			if isAutoStorylineActive() and not canActOnPicked then StoryBot.setStatus(sumTxt) end
 			return cachedPlan
 		end
 
 		cachedPlan = {
 			claimableCount = claimableCount,
-			summaryText = if claimableCount > 0 then string.format("%d Completed Quest(s) Ready", claimableCount) else "Storyline up to date / waiting",
+			summaryText = if claimableCount > 0 then string.format("%d Completed Quest(s) Ready", claimableCount) elseif StoryBot.isQuestCategoryMode(selectedMode) then ("No active " .. selectedMode .. " quests; waiting") elseif selectedMode ~= "Auto" and selectedMode ~= "All" and selectedMode ~= "Side" then "Pinned quest not active; choose another target" else "Storyline up to date / waiting",
 			marker = nil,
 			questId = nil,
 			estLevel = 0,
@@ -46074,6 +46326,7 @@ Diag.runProtected("Boot:StoryBot", function()
 			hasActionableWork = false,
 		}
 		StoryBot.hasActiveWork = (claimableCount > 0)
+		if isAutoStorylineActive() and claimableCount == 0 then StoryBot.setStatus(cachedPlan.summaryText) end
 		return cachedPlan
 	end
 
@@ -47383,6 +47636,7 @@ Diag.runProtected("Boot:StoryBot", function()
 	end
 
 	function StoryBot.stepAsync()
+		StoryBot.pendingQuestBattleAction = nil
 		storyBattleCatchSpecies = nil
 		if not isAutoStorylineActive() or not isAliveRun() then
 			Diag.storyBattleRules = nil
@@ -48405,6 +48659,11 @@ Diag.runProtected("Boot:StoryBot", function()
 					or string.find(qTextLower, "challenger", 1, true) ~= nil
 					or string.find(qTextLower, "duel", 1, true) ~= nil
 				local wantsEnraged = string.find(qTextLower, "enraged", 1, true) ~= nil
+				if plan.questAction ~= nil then
+					wantsCatch = plan.questAction == "catch"
+					wantsTrainer = plan.questAction == "trainer"
+					wantsEnraged = false
+				end
 
 				-- 1) Check live WorldEleons / ClientWEM OverworldEleons matching quest species name or Enraged keyword
 				local matchedOverworld = nil
@@ -48417,7 +48676,7 @@ Diag.runProtected("Boot:StoryBot", function()
 					end
 				end
 				local weFolder = workspace:FindFirstChild("WorldEleons")
-				if matchedOverworld == nil and weFolder ~= nil then
+				if plan.questAction == nil and matchedOverworld == nil and weFolder ~= nil then
 					for _, m in weFolder:GetChildren() do
 						if m:IsA("Model") and m.Parent ~= nil then
 							local isApex = m:GetAttribute("IsApex") == true or (typeof(m:GetAttribute("ApexSpawnId")) == "string" and m:GetAttribute("ApexSpawnId") ~= "")
@@ -48525,7 +48784,23 @@ Diag.runProtected("Boot:StoryBot", function()
 					end
 				end
 
+				-- Generic trainer-only tasks must wait for a trainer, not grind grass.
+				if plan.questAction == "trainer" then
+					StoryBot.setStatus("Quest: waiting for an eligible trainer")
+					StoryBot._pausedYieldUntil = os.clock() + 8
+					StoryBot.hasActiveWork = false
+					return
+				end
 				-- 3) Wild defeat / catch quest in grass
+				if plan.questAction == "catch" or plan.questAction == "wild" then
+					if plan.questAction == "wild" and StoryBot.hasUnfinishedWildCondition(pdata, plan.questId) == false then
+						StoryBot.setStatus("Quest: wild objective complete; waiting for quest update")
+						StoryBot._pausedYieldUntil = os.clock() + 8
+						StoryBot.hasActiveWork = false
+						return
+					end
+					StoryBot.pendingQuestBattleAction = plan.questAction
+				end
 				if wantsCatch then
 					storyBattleCatchSpecies = "*"
 				end
@@ -50078,6 +50353,8 @@ local function runAutoDefeatLoop()
 				if npcBlocker == "heal" then
 					defeatWaitingCooldown = false
 					setStatus("Paused for Auto Heal...")
+				elseif npcBlocker == "survival" then
+					setStatus("Paused: Survival lobby starting...")
 				elseif npcBlocker == "shiny" then
 					setStatus("Paused: Shiny Snipe active...")
 				elseif npcBlocker == "boss" then
@@ -51340,6 +51617,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 				end
 				local p1Busy = (chestYield and chestBlocker == "heal") or HealBot.isHealingNow
 				local p2Busy = chestYield and (chestBlocker ~= "heal")
+				if chestBlocker == "survival" then ChestBot.setStatus("Paused: Survival lobby starting...") end
 				local activeSess = ClientBattleSession.current()
 				if chestLoopBusy == false and (p1Busy or p2Busy) then
 					ChestBot.hasReadyWork = false
@@ -51441,6 +51719,9 @@ Diag.runProtected("Boot:WorldRunners", function()
 						Diag.runProtected("StoryAutoLoop", function()
 							StoryBot.stepAsync()
 						end)
+						-- Associate the actual battle before releasing movement ownership.
+						StoryBot.getQuestBattleAction(ClientBattleSession.current())
+						StoryBot.pendingQuestBattleAction = nil
 						storyLoopBusy = false
 					elseif isWorldFreeForMove() and StoryBot.hasActiveWork ~= true and ClientBattleSession.current() == nil then
 						-- V9.1.47: If Story finishes or goes idle (e.g. Slimpture Solo quest just completed!), restore full team immediately!
@@ -52631,7 +52912,9 @@ Diag.runProtected("Boot:WorldRunners", function()
 						local probeKey = if (isAutoFarmGrass() or isAutoOverworldHunt()) then "catch" elseif isAutoFightApex() then "apex" else "shiny"
 						_, blocker = PrioK.shouldYield(probeKey)
 					end
-					if HealBot.isHealingNow or blocker == "heal" then
+					if blocker == "survival" then
+						CatchBot.setStatus("Paused: Survival lobby starting...")
+					elseif HealBot.isHealingNow or blocker == "heal" then
 						CatchBot.setStatus("Paused for Priority 1 Auto Heal...")
 					elseif isAutoFarmGrass() or isAutoOverworldHunt() or isAutoFightApex() then
 						if Diag.bossBusy == true or blocker == "boss" then
