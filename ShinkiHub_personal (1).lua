@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-hybrid-entry-test"
+	local HUB_VERSION = "v10.7.3-encounter-audit"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -16340,7 +16340,7 @@ do
 
 	LocalPlayer:SetAttribute("GraceEncounterDiagnostics", false)
 	local traceCard = makeSectionCard(outputPage, 2, "bug", "Grace & Encounter Diagnostics")
-	createToggleRow(traceCard, "output", "Record Encounter Timings", "Observe only: move normally or stand still. Copy Snapshot includes the motion trace.", "GraceEncounterDiagnostics")
+	createToggleRow(traceCard, "output", "Record Encounter Timings", "Observe only: includes indicator coverage, actual filter/scan results, movement after grace, and trial observations in Copy Snapshot.", "GraceEncounterDiagnostics")
 	local traceRow = appendCardRow(traceCard, 34)
 	local traceStatusLbl = Instance.new("TextLabel")
 	traceStatusLbl.Size = UDim2.new(1, -24, 1, 0)
@@ -41596,6 +41596,16 @@ do
                     motionClass, fmt(c.playerMoved), fmt(c.firstMoveGrace), fmt(c.firstLargeDelta),
                     dist(c.maxDisplacement), dist(c.path), c.positionSamples or 0,c.missingPos or 0,
                     c.worldSamples or 0,fmt(c.maxSampleGap),fmt(c.finish and last.now and math.max(0,c.finish-last.now) or nil),fmt(c.maxMarkerScan))
+                local d=c.lastCoverage or {}
+                local cmp=c.lastCompared or {}
+                local afterZeroJoin=c.result=="joined" and c.graceZero and c.finish and math.max(0,c.finish-c.start-c.graceZero) or nil
+                local auditLine=string.format(
+                    "\n  coverage: samples=%d complete=%d enabledPeak=%d disabledPeak=%d lastOn=%s lastOff=%s lastCloseOn=%s lastNearOn=%s lastFarOn=%s lastNearOff=%s terrainOn=%s unknownPos=%s" ..
+                    "\n  scope: compared=%d noEnabled=%d farOnly=%d excludedOnly=%d eligibleNotReturned=%d lastComparedAt=%s scope=%s eligible=%s excluded=%s eligibleNear=%s excludedNear=%s scanLive=%s scanTotal=%s scanAge=%s" ..
+                    "\n  onset: routeEnabled=%s eligible=%s excluded=%s scannerLive=%s | postZero: nearbyAtZero=%s nearestAtZero=%s firstDisplacement=%s joinedAfter=%s",
+                    c.coverageSamples or 0,c.completeSamples or 0,c.peakOn or 0,c.peakOff or 0,show(d.on),show(d.off),show(d.closeOn),show(d.nearOn),show(d.farOn),show(d.nearOff),show(d.terrainOn),show(d.unknownEnabled),
+                    c.comparisonSamples or 0,c.noEnabledSamples or 0,c.farOnlySamples or 0,c.excludedOnlySamples or 0,c.eligibleNotReturnedSamples or 0,fmt(c.lastComparedAt),show(cmp.scope),show(cmp.eligible),show(cmp.excluded),show(cmp.eligibleNear),show(cmp.excludedNear),show(cmp.scanLive),show(cmp.scanTotal),fmt(cmp.scanAge),
+                    fmt(c.firstRouteOn),fmt(c.firstEligible),fmt(c.firstExcluded),fmt(c.firstScanLive),show(c.zeroAlerts),dist(c.zeroNear),fmt(c.afterZeroStep),fmt(afterZeroJoin))
                 return string.format(
                     "#%d %s | %s | prev=%s next=%s | gap=%s (%s) | goneEvent=%s worldReady=%s bodyReady=%s\n" ..
                     "  grace: initial=%s peak=%s firstPositive=%s zeroAfterPositive=%s expiryMissing=%s atLastWorld=%s atJoin=%s\n" ..
@@ -41609,7 +41619,7 @@ do
                     fmt(c.firstAlert), fmt(c.firstAlertGrace), fmt(c.firstEnable), fmt(c.firstClose), fmt(c.firstMoving), fmt(c.firstMotion),
                     show(last.alerts), last.nearest and string.format("%.1fst", last.nearest) or "?",
                     fmt(c.finish and last.now and math.max(0,c.finish-last.now) or nil), show(last.complete),
-                    fmt(c.move), fmt(c.heal), show(last.context)) .. motionLine
+                    fmt(c.move), fmt(c.heal), show(last.context)) .. motionLine .. auditLine
             end
             function trace.finish(c, now, result)
                 if not c or c.finish then return end
@@ -41682,6 +41692,39 @@ do
                     if x.grace>0.05 then mark(c,"gracePositive",t)
                     elseif c.gracePositive~=nil then mark(c,"graceZero",t) end
                 elseif c.gracePositive~=nil then mark(c,"graceLost",t) end
+                local d=x.coverage
+                if d then
+                    c.coverageSamples=(c.coverageSamples or 0)+1
+                    c.lastCoverage=d
+                    c.peakOn=math.max(c.peakOn or 0,d.on)
+                    c.peakOff=math.max(c.peakOff or 0,d.off)
+                    if d.on>0 then mark(c,"firstRouteOn",t) end
+                    if d.eligible and d.eligible>0 then mark(c,"firstEligible",t) end
+                    if d.excluded and d.excluded>0 then mark(c,"firstExcluded",t) end
+                    if d.scanLive and d.scanLive>0 then mark(c,"firstScanLive",t) end
+                    if d.complete then
+                        c.completeSamples=(c.completeSamples or 0)+1
+                        if d.on==0 then c.noEnabledSamples=(c.noEnabledSamples or 0)+1
+                        elseif d.nearOn==0 then c.farOnlySamples=(c.farOnlySamples or 0)+1 end
+                        if d.scope~="unknown" then
+                            c.comparisonSamples=(c.comparisonSamples or 0)+1
+                            c.lastCompared=d
+                            c.lastComparedAt=t
+                            if d.on>0 and d.eligible==0 and d.excluded>0 then c.excludedOnlySamples=(c.excludedOnlySamples or 0)+1 end
+                            if d.eligible>0 and d.scanLive==0 then c.eligibleNotReturnedSamples=(c.eligibleNotReturnedSamples or 0)+1 end
+                        end
+                    end
+                end
+                -- Record sampled displacement after the first observed positive-to-zero grace transition.
+                -- This is not evidence of physical or server-side contact acknowledgement.
+                if c.graceZero~=nil and not c.zeroCaptured then
+                    c.zeroCaptured=true
+                    c.zeroPos=x.pos
+                    c.zeroNear=x.nearest
+                    c.zeroAlerts=x.alerts
+                elseif c.zeroCaptured and c.zeroPos and x.pos and c.afterZeroStep==nil then
+                    if (x.pos-c.zeroPos).Magnitude>=0.25 then c.afterZeroStep=t-c.graceZero end
+                end
                 if x.alerts and x.alerts>0 and c.firstAlert==nil then c.firstAlert,c.firstAlertGrace=t,x.grace end
                 if x.enabledTransition then mark(c,"firstEnable",t) end
                 if x.nearest and x.nearest<=8 then mark(c,"firstClose",t) end
@@ -41701,7 +41744,11 @@ do
                     "Grace is read from replicated server expiry; missing is unknown, not zero. EnragedOrAlert can include Survival ambushes.",
                     "Player movement: sampled displacement only; large delta >=8 studs in <=0.35s is not proof of teleport. Path sums consecutive sampled deltas; gaps and missing samples can hide motion.",
                     "Position and marker events are not tile membership or matched encounter identity. No separate enraged countdown inferred. Test it using the visible countdown in a recording.",
-                    "Sample time is local; maxSampleGap and maxMarkerScan show observation uncertainty. Still/moving labels describe sampled positions only."}
+                    "Sample time is local; maxSampleGap and maxMarkerScan show observation uncertainty. Still/moving labels describe sampled positions only.",
+                    "Coverage adds aggregate counts across the tracked loaded route (including disabled indicators); near<=45, close<=8, far>45, all 3D distances. Limits are observational, not gameplay ranges.",
+                    "Scope compares only fresh (<=0.35s) existing grass-scan results with complete local marker samples. Eligibility means allowed by current patch selection, NOT reachable or battle-ready. EligibleNotReturned includes safety filtering, dedupe and observation timing; not proof of a scanner bug.",
+                    "Comparison values count samples, not distinct encounters; repeated samples may see the same marker. Missing/partial data is not a zero-result inference.",
+                    "PostZero values refer to the first observed replicated grace expiry, not a verified per-marker timer. Displacement, proximity and subsequent battle do not prove server contact."}
                 for _,c in ipairs(trace.rows) do out[#out+1]=summary(c,now) end
                 if trace.active then out[#out+1]=summary(trace.active,now) end
                 if #trace.rows==0 and trace.active==nil then out[#out+1]="No world interval captured yet." end
@@ -41710,6 +41757,49 @@ do
             return trace
         end
         local trace, enabled, errorText = nil, false, nil
+        local latestScan, trialRows = nil, {}
+        function Diag.noteEncounterScan(mapModel,allowed,spots)
+            if not enabled or errorText or LocalPlayer:GetAttribute("GraceEncounterDiagnostics")~=true then return end
+            local scope,filterComplete=nil,true
+            if allowed~=nil then
+                scope={}
+                local count=0
+                for key,val in pairs(allowed) do
+                    if val==true then
+                        count=count+1
+                        if count>128 then filterComplete=false;break end
+                        scope[key]=true
+                    end
+                end
+            end
+            local live=0
+            for _,spot in ipairs(spots) do
+                local gui=spot.alertGui
+                if (mapModel==nil or spot.inMap) and gui and gui.Enabled and gui:IsDescendantOf(workspace) then
+                    live=live+1
+                end
+            end
+            latestScan={at=os.clock(),map=mapModel,allowed=scope,pinned=allowed~=nil,
+                scopeComplete=filterComplete,total=#spots,live=live}
+        end
+        function Diag.noteEncounterTrial(trial)
+            if not enabled or errorText or LocalPlayer:GetAttribute("GraceEncounterDiagnostics")~=true then return end
+            -- Only scalar local observations. No position vectors, marker IDs, remote payloads or inputs.
+            trialRows[#trialRows+1]=trial
+            if #trialRows>24 then table.remove(trialRows,1) end
+        end
+        local function trialDump()
+            if #trialRows==0 then return "\nNo completed hybrid approach observations." end
+            local function num(v) return type(v)=="number" and string.format("%.2f",v) or "?" end
+            local lines={"\n--- Hybrid approach observations (local; last 24 completed trials) ---",
+                "MoveDelta is sampled across the existing approach, not proof of contact. H/Y are horizontal and absolute vertical separation to the chosen live marker.",
+                "ZeroH/ZeroY are from the first observed grace zero while the chosen marker was available. Timer is global replicated expiry, not a verified marker-specific countdown."}
+            for _,r in ipairs(trialRows) do
+                lines[#lines+1]=string.format("#%d %s %s | moveDelta=%s st | arrivedH=%s st arrivedY=%s st | zeroH=%s st zeroY=%s st markerPositionAtZero=%s | elapsed=%ss",
+                    r.id,r.mode,r.result,num(r.move),num(r.arrivalH),num(r.arrivalY),num(r.zeroH),num(r.zeroY),r.zeroPositionAvailable==nil and "?" or tostring(r.zeroPositionAvailable),num(r.elapsed))
+            end
+            return table.concat(lines,"\n")
+        end
         local markerSets, routeModel, nextRefresh = {}, nil, 0
         local markerComplete = false
 
@@ -41774,22 +41864,49 @@ do
             if mapModel==nil or pos==nil then return nil,nil,nil,nil,false,nil end
             refreshRoots(mapModel,now)
             local alerts,moving,nearest,motion,complete,transition=0,0,nil,false,markerComplete,false
+            local d={on=0,off=0,nearOn=0,nearOff=0,closeOn=0,farOn=0,unknownEnabled=0,terrainOn=0,
+                scope="unknown"}
+            local scan=latestScan
+            if scan and scan.map==mapModel and now>=scan.at and now-scan.at<=0.35 and scan.scopeComplete then
+                d.scope=scan.pinned and "selected" or "all"
+                d.scanAge=now-scan.at
+                d.scanLive,d.scanTotal=scan.live,scan.total
+                d.eligible,d.excluded,d.eligibleNear,d.excludedNear=0,0,0,0
+            else scan=nil end
             for root,rec in pairs(markerSets) do
+                local terrain=root:IsA("Attachment")
+                local inScope=nil
+                if scan then
+                    if not scan.pinned then inScope=true
+                    elseif terrain then inScope=false
+                    else inScope=scan.allowed[tostring(root:GetAttribute("GrassSpawnId") or root.Name)]==true end
+                end
                 if rec.partial or not root:IsDescendantOf(workspace) then complete=false end
                 for inst,item in pairs(rec.rows) do
                     if inst:IsDescendantOf(root) then
                         if inst:IsA("BillboardGui") then
                             local on=inst.Enabled
+                            local p=markerPosition(inst.Adornee or inst.Parent)
+                            local dist=p and (p-pos).Magnitude or nil
                             if on then
-                                local p=markerPosition(inst.Adornee or inst.Parent)
-                                if p then
-                                    local dist=(p-pos).Magnitude
+                                d.on=d.on+1
+                                if terrain then d.terrainOn=d.terrainOn+1 end
+                                if inScope==true then d.eligible=d.eligible+1
+                                elseif inScope==false then d.excluded=d.excluded+1 end
+                                if dist then
                                     if dist<=45 then
+                                        d.nearOn=d.nearOn+1
+                                        if dist<=8 then d.closeOn=d.closeOn+1 end
+                                        if inScope==true then d.eligibleNear=d.eligibleNear+1
+                                        elseif inScope==false then d.excludedNear=d.excludedNear+1 end
                                         alerts=alerts+1
                                         nearest=math.min(nearest or dist,dist)
                                         if item.on==false and item.seenAt and now-item.seenAt<=0.35 then transition=true end
-                                    end
-                                else complete=false end
+                                    else d.farOn=d.farOn+1 end
+                                else d.unknownEnabled=d.unknownEnabled+1;complete=false end
+                            else
+                                d.off=d.off+1
+                                if dist and dist<=45 then d.nearOff=d.nearOff+1 end
                             end
                             item.on,item.seenAt=on,now
                         elseif inst.Name=="Moving" then
@@ -41803,7 +41920,8 @@ do
                     end
                 end
             end
-            return alerts,nearest,moving,motion,complete,transition
+            d.complete=complete
+            return alerts,nearest,moving,motion,complete,transition,d
         end
         local function readGrace()
             local expiry=PlayerGui:GetAttribute("OverworldGraceUntil")
@@ -41860,7 +41978,7 @@ do
             x.mode=trace.active and trace.active.route==x.route and trace.active.mode or Diag.getActiveModesText()
             x.context=tostring(SurvivalBot.smartPhase or "Off").."/"..tostring(CatchBot.noWalkLast or "-")
             local scanStart=os.clock()
-            x.alerts,x.nearest,x.moving,x.partMotion,x.complete,x.enabledTransition=sampleMarkers(mapModel,x.pos,now)
+            x.alerts,x.nearest,x.moving,x.partMotion,x.complete,x.enabledTransition,x.coverage=sampleMarkers(mapModel,x.pos,now)
             x.markerScanTime=math.max(0,os.clock()-scanStart)
             trace.sample(x)
         end
@@ -41872,7 +41990,7 @@ do
         end
         function Diag.encounterTraceDump()
             if not trace then return "" end
-            return trace.dump(os.clock()) .. (errorText and "\nTrace stopped: "..errorText or "")
+            return trace.dump(os.clock()) .. trialDump() .. (errorText and "\nTrace stopped: "..errorText or "")
         end
         task.spawn(function()
             -- User opt-in is non-persistent for this experiment.
@@ -41880,8 +41998,10 @@ do
                 local want=LocalPlayer:GetAttribute("GraceEncounterDiagnostics")==true
                 if want and not enabled then
                     enabled,trace,errorText=true,newEncounterTrace(),nil
+                    latestScan,trialRows=nil,{}
                 elseif not want and enabled then
                     enabled=false
+                    latestScan=nil
                     if trace and trace.active then trace.finish(trace.active,os.clock(),"stopped") end
                     resetMarkers()
                 end
@@ -54835,6 +54955,10 @@ Diag.runProtected("Boot:WorldRunners", function()
 		st.attempts=st.attempts+1
 		local trial,started=st.attempts,os.clock()
 		local initialGrace=CatchBot.hybridGrassGrace()
+		local audit
+		if LocalPlayer:GetAttribute("GraceEncounterDiagnostics")==true and type(Diag.noteEncounterTrial)=="function" then
+			audit={id=trial,before=hrp.Position}
+		end
 		local mode="Park"
 		local dy=math.abs(dest.Y-hrp.Position.Y)
 		if bestDist<=1.1 and dy<=2.5 then
@@ -54882,6 +55006,12 @@ Diag.runProtected("Boot:WorldRunners", function()
 		local function fmt(v) return v==nil and "?" or string.format("%.2f",v) end
 		Diag.log("INFO","HybridGrass",string.format("#%d %s | %.1f studs | grace=%s",trial,mode,bestDist,fmt(initialGrace)))
 		local parked=hrp.Position
+		if audit then
+			audit.move=(parked-audit.before).Magnitude
+			audit.before=nil
+			local ok,p=pcall(SafetyNav.getLiveSpotPosition,chosen)
+			if ok and p and markerLive() then audit.arrivalH=flat(parked,p);audit.arrivalY=math.abs(parked.Y-p.Y) end
+		end
 		local positive=(initialGrace~=nil and initialGrace>0.05) and 0 or nil
 		local zero,lost,missingSince
 		local drift,markerDrift=0,0
@@ -54902,8 +55032,16 @@ Diag.runProtected("Boot:WorldRunners", function()
 			end
 			if markerLive() then
 				local p=SafetyNav.getLiveSpotPosition(chosen)
-				if p then markerDrift=math.max(markerDrift,flat(p,startPos)) end
+				if p then
+					markerDrift=math.max(markerDrift,flat(p,startPos))
+					if audit and zero~=nil and audit.zeroPositionAvailable==nil then
+						audit.zeroPositionAvailable=true
+						audit.zeroH=flat(hrp.Position,p)
+						audit.zeroY=math.abs(hrp.Position.Y-p.Y)
+					end
+				end
 			elseif not lost then lost=elapsed end
+			if audit and zero~=nil and audit.zeroPositionAvailable==nil then audit.zeroPositionAvailable=false end
 			-- If the timer is absent after being positive, do not interpret that as zero.
 			local timerActive=(rem~=nil and rem>0.05) or (missingSince~=nil and elapsed-missingSince<3.5)
 			if elapsed>=12 then finish="Timeout";break end
@@ -54923,6 +55061,10 @@ Diag.runProtected("Boot:WorldRunners", function()
 		else st.failed=st.failed+1;st.retry[marker]=os.clock()+4 end
 		Diag.log("INFO","HybridGrass",string.format("#%d %s %s | total=%ss | positiveAt=%s | zeroAt=%s | playerDrift=%s | markerDrift=%s | lostAt=%s",
 			trial,mode,finish,fmt(os.clock()-started),fmt(positive),fmt(zero),fmt(drift),fmt(markerDrift),fmt(lost)))
+		if audit then
+			audit.mode,audit.result,audit.elapsed=mode,finish,os.clock()-started
+			pcall(Diag.noteEncounterTrial,audit)
+		end
 	end
 
 	local function resetGrassTracking()
@@ -55843,6 +55985,9 @@ Diag.runProtected("Boot:WorldRunners", function()
 						preferredPatchId = orderedPatches[patchRotateIdx]
 					end
 					local spots = SafetyNav.findSafeShakingSpots(hrp.Position, mapModel, allowedPatches, preferredPatchId, fastGrass)
+					if LocalPlayer:GetAttribute("GraceEncounterDiagnostics")==true and type(Diag.noteEncounterScan)=="function" then
+						pcall(Diag.noteEncounterScan,mapModel,allowedPatches,spots)
+					end
 					local activeBadCount = 0
 					local usableSpots = {}
 					for _, s in spots do
