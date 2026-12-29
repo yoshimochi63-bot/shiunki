@@ -28,6 +28,8 @@ initAttr("SkipSwitches", true)
 initAttr("SkipBattleAnims", true)
 initAttr("SkipBattleArena3D", false)
 initAttr("SkipBattleHud", false)
+initAttr("SmartRoutineHud", false)
+initAttr("FastGrassApproach", false)
 initAttr("SkipRunAnim", true)
 initAttr("AutoReadyBossVs", true)
 initAttr("BattleFastSpeed", 15)
@@ -298,6 +300,8 @@ pcall(function()
 			SkipBattleAnims = "boolean",
 			SkipBattleArena3D = "boolean",
 			SkipBattleHud = "boolean",
+			SmartRoutineHud = "boolean",
+			FastGrassApproach = "boolean",
 			SkipRunAnim = "boolean",
 			AutoReadyBossVs = "boolean",
 			BattleFastSpeed = "number",
@@ -571,6 +575,8 @@ do
 		SkipBattleAnims = "boolean",
 		SkipBattleArena3D = "boolean",
 		SkipBattleHud = "boolean",
+		SmartRoutineHud = "boolean",
+		FastGrassApproach = "boolean",
 		SkipRunAnim = "boolean",
 		AutoReadyBossVs = "boolean",
 		BattleFastSpeed = "number",
@@ -1179,7 +1185,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.5.1"
+	local HUB_VERSION = "v10.7.0"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -2739,10 +2745,17 @@ local function installSkipHooks()
 
 	-- V9.1.26: Ultra-Headless optional Battle HUD skip (only skips while an auto-bot is actively running & not manually paused!)
 	local function isSkipBattleHud()
-		if LocalPlayer:GetAttribute("SkipBattleHud") ~= true then
+		if (typeof(CatchBot) == "table" and CatchBot.manualPauseActive == true) or Diag.isHubPaused() then
 			return false
 		end
-		if (typeof(CatchBot) == "table" and CatchBot.manualPauseActive == true) or Diag.isHubPaused() then
+		-- Smart mode takes precedence over the older all-auto-fights setting.
+		-- Fail open to the full HUD whenever battle metadata is incomplete.
+		if LocalPlayer:GetAttribute("SmartRoutineHud") == true then
+			if type(Diag.canSmartSkipHud) ~= "function" then return false end
+			local ok, routine = pcall(Diag.canSmartSkipHud, ClientBattleSession.current())
+			return ok and routine == true
+		end
+		if LocalPlayer:GetAttribute("SkipBattleHud") ~= true then
 			return false
 		end
 		return isAnyCatchBotActive()
@@ -4671,7 +4684,7 @@ safeHookMethod(HudBindingMod, "new", function(origNew)
 			inst._hudMounted = false
 			overrideInstMethod(inst, "Start", function(origStart)
 				return function(self, ...)
-					if isSkipBattleHud() then
+					if isSkipBattleHud() and not self._hudMounted then
 						self._hudDeferred = true
 						self._hudMounted = false
 						Diag.hudSkippedCount = (Diag.hudSkippedCount or 0) + 1
@@ -8003,7 +8016,56 @@ local function computeMatchupScore(threat, bestOffEff, hpFrac)
 	return defScore + offScore + hpFrac * 35
 end
 
-local function scoreSkillAgainstTarget(skillInfo, attackerTypes, view, targetId)
+-- V10.6: Shared, conservative battle observations. Unknown data stays unknown.
+function Diag.battleAi.realLevel(eleon)
+	if type(eleon) ~= "table" then return nil end
+	local level = (type(eleon.Own) == "table" and tonumber(eleon.Own.Level))
+		or (type(eleon.Seen) == "table" and tonumber(eleon.Seen.Level))
+		or tonumber(eleon.Level)
+	if type(level) == "number" and level > 0 then return level end
+	return nil
+end
+
+function Diag.battleAi.sleepMark(eleon, includeDrowsy)
+	if type(eleon) ~= "table" or type(eleon.Marks) ~= "table" then return false end
+	for key, value in pairs(eleon.Marks) do
+		if value ~= false and value ~= 0 then
+			local raw = key
+			if type(key) == "number" then
+				raw = type(value) == "table" and (value.Name or value.Kind or value.Id) or value
+			end
+			local name = string.lower(tostring(raw or "")):gsub("[ %_-]", "")
+			if name == "sleep" or name == "asleep" or name == "sleeping" then return true end
+			if includeDrowsy and (name == "sleepy" or name == "drowsy" or name == "drowsiness") then return true end
+		end
+	end
+	return false
+end
+
+function Diag.battleAi.plateHpAllowed(hp, maxHp, cap)
+	hp, maxHp, cap = tonumber(hp), tonumber(maxHp), tonumber(cap)
+	if not hp or hp <= 0 or not maxHp or maxHp <= 0 or not cap then return false end
+	return hp <= 1 or hp * 100 <= maxHp * math.clamp(cap, 1, 100)
+end
+
+function Diag.battleAi.halveTarget(maxHp, count)
+	maxHp, count = tonumber(maxHp), tonumber(count)
+	if not maxHp or maxHp <= 0 or not count or count < 1 or count > 3 then return nil end
+	return math.max(1, math.ceil(maxHp / (2 ^ count)))
+end
+
+function Diag.battleAi.damageScore(expected, raw, hp, accuracy)
+	if type(expected) ~= "number" or expected <= 0 or type(raw) ~= "number" then return nil end
+	hp = tonumber(hp)
+	local score = expected * 2
+	if hp and hp > 0 then
+		score = math.min(expected, hp) * 2
+		if raw >= hp and (tonumber(accuracy) or 0) >= 0.90 then score = score + 140 end
+	end
+	return score
+end
+
+local function scoreSkillAgainstTarget(skillInfo, attackerTypes, view, targetId, attacker, isSpread)
 	local basePower = tonumber(skillInfo and skillInfo.power) or 0
 	if skillInfo ~= nil and skillInfo.hitTimes ~= nil and #skillInfo.hitTimes >= 2 then
 		basePower = basePower * ((skillInfo.hitTimes[1] + skillInfo.hitTimes[2]) * 0.5)
@@ -8048,9 +8110,21 @@ local function scoreSkillAgainstTarget(skillInfo, attackerTypes, view, targetId)
 	local avoidNotEff = LocalPlayer:GetAttribute("BattleAvoidNotEffective") ~= false
 	local priorityBonus = if (tonumber(skillInfo and skillInfo.priority) or 0) > 0 then 4 else 0
 	local score = basePower * stab * eff * accFrac + priorityBonus
+	local skillKey = string.lower(tostring(skillInfo and (skillInfo.displayName or skillInfo.DisplayName or skillInfo.name or skillInfo.Name) or "")):gsub("[ %_-]", "")
+	-- Somniloquy cannot damage an awake target. Unverified marks are not treated as sleep.
+	if skillKey == "somniloquy" and not Diag.battleAi.sleepMark(targetEleon, false) then
+		return -math.huge, 0
+	end
+	if attacker ~= nil and targetEleon ~= nil and type(Diag.battleAi.estimateSkillExpectedDamage) == "function" then
+		local ok, expD, rawD, known = pcall(Diag.battleAi.estimateSkillExpectedDamage, skillInfo, attacker, targetEleon, isSpread == true)
+		if ok and known == true then
+			local liveScore = Diag.battleAi.damageScore(expD, rawD, targetEleon.Health, accFrac)
+			if liveScore ~= nil then score = liveScore + priorityBonus end
+		end
+	end
 
 	if moveMode == "Accurate / Safe" then
-		score = basePower * stab * eff * accFrac * accFrac + priorityBonus
+		score = (score - priorityBonus) * accFrac + priorityBonus
 	elseif moveMode == "Super-Effective First" then
 		if eff >= 4 then
 			score = score + 400
@@ -9135,20 +9209,20 @@ end
 -- V10.0.23: Estimate real expected HP damage of a damaging skill so Smart Halve Life can compare 50% HP cut vs actual move damage!
 local function estimateSkillExpectedDamage(skillInfo, attacker, defender, isSpread)
 	if typeof(skillInfo) ~= "table" or attacker == nil or defender == nil then
-		return 0, 0
+		return 0, 0, false
 	end
 	local category = skillInfo.categoryName or skillInfo.Category or ""
 	local power = tonumber(skillInfo.power or skillInfo.Power) or 0
 	if category == "Status" or power <= 0 then
-		return 0, 0
+		return 0, 0, true
 	end
 	if UtilBattle == nil or type(UtilBattle.computeRawDamage) ~= "function"
 		or UtilSkill == nil or type(UtilSkill.getAttackDefenseStatPair) ~= "function" then
-		return 0, 0
+		return 0, 0, false
 	end
 	local atkKey, defKey = UtilSkill.getAttackDefenseStatPair(skillInfo)
 	if atkKey == nil or defKey == nil then
-		return 0, 0
+		return 0, 0, false
 	end
 	local atkTypes = if ViewQuery ~= nil and type(ViewQuery.typesOf) == "function" then ViewQuery.typesOf(attacker) else (attacker.Types or {})
 	local defTypes = if ViewQuery ~= nil and type(ViewQuery.typesOf) == "function" then ViewQuery.typesOf(defender) else (defender.Types or {})
@@ -9160,7 +9234,7 @@ local function estimateSkillExpectedDamage(skillInfo, attacker, defender, isSpre
 		eff = getEffectiveMultiplier(skillInfo.typeName or skillInfo.Type, defTypes)
 	end
 	if eff <= 0 then
-		return 0, 0
+		return 0, 0, true
 	end
 	local stab = 1
 	local sType = skillInfo.typeName or skillInfo.Type
@@ -9173,39 +9247,24 @@ local function estimateSkillExpectedDamage(skillInfo, attacker, defender, isSpre
 		end
 	end
 	local atkStat = if ViewQuery ~= nil and type(ViewQuery.stagedStatOf) == "function" then ViewQuery.stagedStatOf(attacker, atkKey) else nil
-	local atkLv = (attacker.Own and tonumber(attacker.Own.Level))
-		or (attacker.Seen and tonumber(attacker.Seen.Level))
-		or tonumber(attacker.Level)
-		or 50
-	if atkStat == nil or atkStat <= 0 then
-		local atkSp = (attacker.Own and attacker.Own.Name) or attacker.Species or (attacker.Seen and attacker.Seen.Species)
-		local aInfo = if atkSp ~= nil and GameData ~= nil then GameData.findEleon(atkSp) else nil
-		local atkBase = if aInfo ~= nil then (if atkKey == "MATK" then aInfo.baseMATK else aInfo.baseATK) else 80
-		local atkStage = math.round((attacker.Stages and tonumber(attacker.Stages[atkKey])) or 0)
-		local statTier = if BuffInfo ~= nil and typeof(BuffInfo.StatTiers) == "table" then (BuffInfo.StatTiers[atkStage] or 1) else 1
-		if UtilEleonIndividual ~= nil and type(UtilEleonIndividual.computeStat) == "function" then
-			atkStat = math.max(1, math.floor(UtilEleonIndividual.computeStat(atkBase, 15, 0, atkLv, nil, atkKey) * statTier))
-		else
-			atkStat = math.max(1, math.floor(((atkBase + 15) * atkLv / 50 + 10) * statTier))
+	local atkLv = Diag.battleAi.realLevel(attacker)
+	if atkLv == nil then return 0, 0, false end
+	local function knownStat(eleon, key, current)
+		if type(current) == "number" and current > 0 then return current end
+		if type(eleon.Own) == "table" and UtilEleonIndividual ~= nil and type(UtilEleonIndividual.getStat) == "function" then
+			local ok, raw = pcall(UtilEleonIndividual.getStat, eleon.Own, key, eleon.Species)
+			if ok and type(raw) == "number" and raw > 0 then
+				local stage = math.round((eleon.Stages and tonumber(eleon.Stages[key])) or 0)
+				local tier = BuffInfo and BuffInfo.StatTiers and BuffInfo.StatTiers[stage] or 1
+				return math.max(1, math.floor(raw * tier))
+			end
 		end
+		return nil
 	end
+	atkStat = knownStat(attacker, atkKey, atkStat)
 	local defStat = if ViewQuery ~= nil and type(ViewQuery.stagedStatOf) == "function" then ViewQuery.stagedStatOf(defender, defKey) else nil
-	if defStat == nil or defStat <= 0 then
-		local defSp = (defender.Seen and defender.Seen.Species) or defender.Species or (defender.Own and defender.Own.Name)
-		local dInfo = if defSp ~= nil and GameData ~= nil then GameData.findEleon(defSp) else nil
-		local defBase = if dInfo ~= nil then (if defKey == "MDEF" then dInfo.baseMDEF else dInfo.baseDEF) else 55
-		local defLv = (defender.Seen and tonumber(defender.Seen.Level))
-			or (defender.Own and tonumber(defender.Own.Level))
-			or tonumber(defender.Level)
-			or atkLv
-		local defStage = math.round((defender.Stages and tonumber(defender.Stages[defKey])) or 0)
-		local defTier = if BuffInfo ~= nil and typeof(BuffInfo.StatTiers) == "table" then (BuffInfo.StatTiers[defStage] or 1) else 1
-		if UtilEleonIndividual ~= nil and type(UtilEleonIndividual.computeStat) == "function" then
-			defStat = math.max(1, math.floor(UtilEleonIndividual.computeStat(defBase, 15, 0, defLv, nil, defKey) * defTier))
-		else
-			defStat = math.max(1, math.floor(((defBase + 15) * defLv / 50 + 10) * defTier))
-		end
-	end
+	defStat = knownStat(defender, defKey, defStat)
+	if atkStat == nil or defStat == nil then return 0, 0, false end
 	local avgHits = 1
 	if typeof(skillInfo.hitTimes) == "table" then
 		if #skillInfo.hitTimes >= 2 then
@@ -9227,12 +9286,12 @@ local function estimateSkillExpectedDamage(skillInfo, attacker, defender, isSpre
 		externalModifier = spreadMult,
 	})
 	if not okRaw or typeof(rawExp) ~= "table" then
-		return 0, 0
+		return 0, 0, false
 	end
 	local rawDmg = math.max(0, math.floor((tonumber(rawExp.damage) or 0) * avgHits))
 	local acc = tonumber(skillInfo.accuracy or skillInfo.Accuracy) or 100
 	local accFrac = if acc <= 0 then 1 elseif acc > 1 then math.clamp(acc / 100, 0.25, 1) else math.clamp(acc, 0.25, 1)
-	return rawDmg * accFrac, rawDmg
+	return rawDmg * accFrac, rawDmg, true
 end
 Diag.battleAi.estimateSkillExpectedDamage = estimateSkillExpectedDamage
 
@@ -9504,7 +9563,7 @@ buildSmartBattlePayload = function(window, session)
 							end
 						end
 						if not strings.Revealed then
-							local sc, eff = scoreSkillAgainstTarget(skillInfo, attackerTypes, view, skillOffer.StringTarget)
+							local sc, eff = scoreSkillAgainstTarget(skillInfo, attackerTypes, view, skillOffer.StringTarget, attacker, false)
 							if skillIsDamaging and not isHoldBackMove and eff > occBestMoveEff then occBestMoveEff = eff end
 							if skillCanKo and eff > 0 then
 								hasUsableKoMove = true
@@ -9535,7 +9594,7 @@ buildSmartBattlePayload = function(window, session)
 						for _, targetId in skillOffer.Targets or {} do
 							local targetIsFoe = if view ~= nil then ViewQuery.isFoe(view, window.Seat, nil, targetId) else true
 							local targetStanding = if view ~= nil then ViewQuery.isStanding(view, targetId) else true
-							local sc, eff = scoreSkillAgainstTarget(skillInfo, attackerTypes, view, targetId)
+							local sc, eff = scoreSkillAgainstTarget(skillInfo, attackerTypes, view, targetId, attacker, false)
 							local countsForOccEff = (underlingSet == nil) or (underlingSet[targetId] == true) or (chargingBossId ~= nil and targetId == chargingBossId)
 							if not isFriendlyOnly and targetIsFoe and targetStanding and countsForOccEff and skillIsDamaging and not isHoldBackMove and eff > occBestMoveEff then
 								occBestMoveEff = eff
@@ -9614,7 +9673,7 @@ buildSmartBattlePayload = function(window, session)
 						if #standingFoes > 0 then
 							local maxFoeScore = -math.huge
 							for _, foeId in standingFoes do
-								local foeScore, eff = scoreSkillAgainstTarget(skillInfo, attackerTypes, view, foeId)
+								local foeScore, eff = scoreSkillAgainstTarget(skillInfo, attackerTypes, view, foeId, attacker, #standingFoes > 1)
 								local countsForOccEff = (underlingSet == nil) or (underlingSet[foeId] == true) or (chargingBossId ~= nil and foeId == chargingBossId)
 								if countsForOccEff and skillIsDamaging and not isHoldBackMove and eff > occBestMoveEff then occBestMoveEff = eff end
 								if eff > bestNonTargetEff then bestNonTargetEff = eff end
@@ -9725,6 +9784,7 @@ buildSmartBattlePayload = function(window, session)
 							local halveRaw = math.floor(foeHp / 2)
 							local halveExp = halveRaw * 0.90
 							local maxOtherExp, maxOtherRaw = 0, 0
+							local estimatesComplete = true
 							for _, skO in slotOffer.Skills or {} do
 								if skO.Usable and skO.Strings == nil then
 									local siO = GameData.findSkill(skO.Name)
@@ -9735,9 +9795,13 @@ buildSmartBattlePayload = function(window, session)
 											local canHitTgt = (not skO.RequiresTarget) or (skO.Targets == nil) or (table.find(skO.Targets, tId) ~= nil)
 											if canHitTgt then
 												local tgtSpread = isSpreadBattle and (not skO.RequiresTarget)
-												local expD, rawD = estimateSkillExpectedDamage(siO, attacker, fe, tgtSpread)
-												if expD > maxOtherExp then maxOtherExp = expD end
-												if rawD > maxOtherRaw then maxOtherRaw = rawD end
+												local okDamage, expD, rawD, known = pcall(estimateSkillExpectedDamage, siO, attacker, fe, tgtSpread)
+												if not okDamage or known ~= true then
+													estimatesComplete = false
+												else
+													if expD > maxOtherExp then maxOtherExp = expD end
+													if rawD > maxOtherRaw then maxOtherRaw = rawD end
+												end
 											end
 										end
 									end
@@ -9745,8 +9809,8 @@ buildSmartBattlePayload = function(window, session)
 							end
 							-- Never pass up a 1-shot KO with a normal attack!
 							local normalCanKo = (maxOtherRaw >= foeHp * 0.98)
-							local beatsNormal = (not normalCanKo) and (foeHp > 2) and (halveExp > maxOtherExp * 1.05)
-							local onlyFallbackFinisher = (bestScore <= -4000 and maxOtherRaw <= 0)
+							local beatsNormal = estimatesComplete and (not normalCanKo) and (foeHp > 2) and (halveExp > maxOtherExp * 1.05)
+							local onlyFallbackFinisher = estimatesComplete and (bestScore <= -4000 and maxOtherRaw <= 0)
 							if beatsNormal or onlyFallbackFinisher then
 								local gain = halveExp - maxOtherExp
 								if bestHalveChoice == nil or gain > bestHalveGain then
@@ -11304,7 +11368,7 @@ do
 		-- (plus non-interruptible active heal / 100%-fainted-team safety override). Mathematically deadlock-free!
 		function Prio.shouldYield(myKey)
 			if myKey ~= "heal" then
-				if HealBot.isHealingNow == true then
+				if HealBot.isHealingNow == true or HealBot.pendingPadReturn ~= nil then
 					return true, "heal"
 				end
 				if Prio.isTeamWipedUrgent() and type(HealBot.shouldYieldPriority) == "function" and HealBot.shouldYieldPriority() == true then
@@ -11344,7 +11408,7 @@ do
 		"SavedLoop_AutoDefeat", "SavedLoop_AutoCatch", "SavedLoop_AutoFarmGrass",
 		"SavedLoop_AutoOverworldHunt", "SavedLoop_AutoFightApex", "SavedLoop_AutoFightBosses", "SavedLoop_AutoCollectChests", "SavedLoop_AutoStoryline", "SavedLoop_CraftMaterialFarm",
 		"__AutoDefeatSelectedJson",
-		"SkipCutscenes", "SkipScreenAnims", "SkipOpening", "SkipSwitches", "SkipBattleAnims", "SkipBattleArena3D", "SkipBattleHud", "SkipRunAnim", "AutoReadyBossVs", "BattleFastSpeed",
+		"SkipCutscenes", "SkipScreenAnims", "SkipOpening", "SkipSwitches", "SkipBattleAnims", "SkipBattleArena3D", "SkipBattleHud", "SmartRoutineHud", "FastGrassApproach", "SkipRunAnim", "AutoReadyBossVs", "BattleFastSpeed",
 		"AutoDefeatLoop", "AutoDefeatAllAreas", "AutoHopRoutes", "AutoHopDwellSec", "AutoSkipVictoryResults", "AutoReportErrors", "PriorityOrder",
 		"AutoHealEnabled", "AutoHealScope", "HealThresholdPct", "HealAfterFaintedCount", "AutoHealTriggerOnAnyLow", "AutoHealMoveUsesMode", "AutoHealUsePotions", "AutoHealUseRevives", "AutoHealReviveInBossApex", "AutoHealCureParalyze", "AutoHealCureBurn", "AutoHealCurePoison", "AutoHealCureSleep", "AutoHealCureFreeze", "AutoHealCurePanic", "AutoHealUseEnergy", "AutoHealEnergyBelowPct", "AutoHealPotionInBattle", "AutoHealTownPad", "AutoHealSurvivalWarpPad", "BattleSwitchMode", "BattleSmartReplacement", "BattleKeepIfSuperEffective", "BattleSwapLowHpPct", "BattleSwapMinHpPct", "BattleSwapCooldownTurns", "BattleMoveMode", "BattleFocusLowHp", "BattleAvoidNotEffective", "BattleSmartHalveLife", "BattleBossStatusOpener", "BattleBossStatusOrder", "BattleBossStatusStep2", "BattleBossStatusStep3", "BattleBossStatusAllFights", "BattleBossAutoLead", "BattleBossRestoreLead", "BattleBossIncludeElites",
 		"AutoStorySkipDialog", "AutoStoryClaim", "AutoDismissQuestRewards", "StorySkipBossAfter2Losses", "AutoStoryAllowGrind",
@@ -11618,6 +11682,8 @@ do
 			SkipBattleAnims = true,
 			SkipBattleArena3D = false,
 			SkipBattleHud = false,
+			SmartRoutineHud = false,
+			FastGrassApproach = false,
 			SkipRunAnim = true,
 			AutoReadyBossVs = true,
 			BattleFastSpeed = 15,
@@ -11833,6 +11899,8 @@ do
 		SkipBattleAnims = "boolean",
 		SkipBattleArena3D = "boolean",
 		SkipBattleHud = "boolean",
+		SmartRoutineHud = "boolean",
+		FastGrassApproach = "boolean",
 		SkipRunAnim = "boolean",
 		AutoReadyBossVs = "boolean",
 		BattleFastSpeed = "number",
@@ -14848,6 +14916,10 @@ createToggleRow(playbackCard, "skip", "Skip Battle HUD (Ultra-Headless)", "Skip 
 		pcall(Diag.ensureBattleHudMounted)
 	end
 end)
+createToggleRow(playbackCard, "skip", "Smart Routine HUD", "Experimental: hide the HUD only for confirmed unwanted common wilds; full HUD for valuable or uncertain fights", "SmartRoutineHud", function()
+	if type(Diag.ensureBattleHudMounted) == "function" then pcall(Diag.ensureBattleHudMounted) end
+end)
+createToggleRow(playbackCard, "skip", "Fast Grass Approach", "Experimental: shorter safe movement and earlier stale-tuft recovery; respects server grace", "FastGrassApproach")
 createToggleRow(playbackCard, "skip", "Run Animation", "Instant escape transition when running", "SkipRunAnim")
 createToggleRow(playbackCard, "skip", "XP / Level-Up & Results", "Auto-clicks +XP 'Click to advance' & skips Results without dropping XP cues", "AutoSkipVictoryResults")
 
@@ -17539,6 +17611,7 @@ local function setHubPaused(paused, reasonMsg)
 	local wantPause = (paused == true)
 	Diag.hubPaused = wantPause
 	if wantPause then
+		if type(Diag.ensureBattleHudMounted) == "function" then pcall(Diag.ensureBattleHudMounted) end
 		if type(SafetyNav.setMoveDir) == "function" then
 			SafetyNav.setMoveDir(nil)
 		end
@@ -18285,16 +18358,19 @@ Diag.runProtected("Boot:CatchBot", function()
 		end
 	)
 	createToggleRow(weakCard, "catch", "Use Sleep / Paralyze", "Sleep (2.5x), Panic (2.0x), Paralyze/Freeze/Sleepy (1.5x) before throwing plates", "CatchUseStatusMoves")
-	local CATCH_STEP1_OPTIONS = { "Auto", "MementoMori", "HalveLife", "HoldBack", "Chip", "Paralyze", "Sleep", "Panic", "Freeze", "Sleepy", "AnyStatus", "None" }
-	local CATCH_STEP2_OPTIONS = { "Auto", "HalveLife", "HoldBack", "Chip", "MementoMori", "Sleep", "Paralyze", "Panic", "Freeze", "Sleepy", "AnyStatus", "None" }
-	local CATCH_STEP3_OPTIONS = { "None", "HoldBack", "Chip", "Sleep", "Paralyze", "HalveLife", "MementoMori", "Panic", "Freeze", "Sleepy", "AnyStatus" }
-	local CATCH_STEP4_OPTIONS = { "None", "Sleep", "Paralyze", "HoldBack", "Chip", "HalveLife", "MementoMori", "Panic", "Freeze", "Sleepy", "AnyStatus" }
+	local CATCH_STEP1_OPTIONS = { "Auto", "MementoMori", "HalveLife", "HalveLife1", "HalveLife2", "HalveLife3", "HoldBack", "Chip", "Paralyze", "Sleep", "Panic", "Freeze", "Sleepy", "AnyStatus", "None" }
+	local CATCH_STEP2_OPTIONS = { "Auto", "HalveLife", "HalveLife1", "HalveLife2", "HalveLife3", "HoldBack", "Chip", "MementoMori", "Sleep", "Paralyze", "Panic", "Freeze", "Sleepy", "AnyStatus", "None" }
+	local CATCH_STEP3_OPTIONS = { "None", "HoldBack", "Chip", "Sleep", "Paralyze", "HalveLife", "HalveLife1", "HalveLife2", "HalveLife3", "MementoMori", "Panic", "Freeze", "Sleepy", "AnyStatus" }
+	local CATCH_STEP4_OPTIONS = { "None", "Sleep", "Paralyze", "HoldBack", "Chip", "HalveLife", "HalveLife1", "HalveLife2", "HalveLife3", "MementoMori", "Panic", "Freeze", "Sleepy", "AnyStatus" }
 	local function formatCatchStepOption(v, stepNum)
 		local s = tostring(v or (if stepNum >= 3 then "None" else "Auto"))
 		if s == "MementoMori" then
 			return "Memento Mori (-2 ATK/MATK, Free Switch)"
 		elseif s == "HalveLife" then
-			return "Halve Life (Cut HP in Half)"
+			return "Halve Life (Auto HP Target)"
+		elseif s == "HalveLife1" then return "Halve Life (1x ~50%)"
+		elseif s == "HalveLife2" then return "Halve Life (2x ~25%)"
+		elseif s == "HalveLife3" then return "Halve Life (3x ~12.5%)"
 		elseif s == "HoldBack" then
 			return "Hold Back to 1 HP (Never KOs)"
 		elseif s == "Chip" then
@@ -18389,6 +18465,9 @@ Diag.runProtected("Boot:CatchBot", function()
 		local function shortStepLabel(k, hbOn, hpPct, hasLaterChip)
 			if k == "MementoMori" then
 				return "Memento Mori (-2 ATK/MATK)"
+			elseif k == "HalveLife1" then return "Halve Life (~50%)"
+			elseif k == "HalveLife2" then return "Halve Life (~25%)"
+			elseif k == "HalveLife3" then return "Halve Life (~12.5%)"
 			elseif k == "HalveLife" then
 				local stopP = if hasLaterChip or hbOn or hpPct <= 1 then 25 else hpPct
 				return string.format("Halve Life (<=%d%% HP)", stopP)
@@ -18415,7 +18494,7 @@ Diag.runProtected("Boot:CatchBot", function()
 			local hpPct = tonumber(LocalPlayer:GetAttribute("CatchTargetHpPct")) or 20
 			local stOn = LocalPlayer:GetAttribute("CatchUseStatusMoves") == true
 			local eff1 = if s1 == "Auto" then "Chip" elseif s1 == "None" then nil else s1
-			local eff2 = if s2 == "Auto" then (if isStatusStepKey(eff1) or eff1 == "HalveLife" or eff1 == "MementoMori" then "Chip" elseif stOn then "AnyStatus" else nil) elseif s2 == "None" then nil else s2
+			local eff2 = if s2 == "Auto" then (if isStatusStepKey(eff1) or (eff1 == "HalveLife" or eff1 == "HalveLife1" or eff1 == "HalveLife2" or eff1 == "HalveLife3") or eff1 == "MementoMori" then "Chip" elseif stOn then "AnyStatus" else nil) elseif s2 == "None" then nil else s2
 			local eff3 = if s3 == "None" or s3 == "Auto" then nil else s3
 			local eff4 = if s4 == "None" or s4 == "Auto" then nil else s4
 			local seq = {}
@@ -20265,6 +20344,9 @@ Diag.runProtected("Boot:CatchBot", function()
 		local s = tostring(raw or "Auto")
 		if s == "MementoMori" or s == "Memento Mori" then return "memento"
 		elseif s == "HalveLife" or s == "Halve Life" then return "halve"
+		elseif s == "HalveLife1" then return "halve1"
+		elseif s == "HalveLife2" then return "halve2"
+		elseif s == "HalveLife3" then return "halve3"
 		elseif s == "HoldBack" or s == "Hold Back" then return "holdback"
 		elseif s == "Chip" then return "chip"
 		elseif s == "Paralyze" then return "status:paralyze"
@@ -20364,7 +20446,8 @@ Diag.runProtected("Boot:CatchBot", function()
 		if atkStat == nil then
 			-- Conservative fallback if attacker staged stat couldn't be computed
 			local atkBase = 120
-			local atkLv = (attackerEleon and attackerEleon.Own and tonumber(attackerEleon.Own.Level)) or 50
+			local atkLv = Diag.battleAi.realLevel(attackerEleon)
+			if atkLv == nil then return nil end
 			local atkSp = 31
 			if attackerEleon and attackerEleon.Own then
 				local aInfo = GameData.findEleon(attackerEleon.Own.Name or attackerEleon.Species)
@@ -20421,9 +20504,8 @@ Diag.runProtected("Boot:CatchBot", function()
 			}
 		end
 
-		local atkLv = (attackerEleon and attackerEleon.Own and tonumber(attackerEleon.Own.Level))
-			or (attackerEleon and attackerEleon.Seen and tonumber(attackerEleon.Seen.Level))
-			or 50
+		local atkLv = Diag.battleAi.realLevel(attackerEleon)
+		if atkLv == nil then return nil end
 		local critDmgStage = math.max(0, math.round((attackerEleon and attackerEleon.Stages and tonumber(attackerEleon.Stages.CRIT_DMG)) or 0))
 		local critMult = math.max(1.5, BuffInfo.CritDamageTiers[critDmgStage] or 1.5)
 		local minHits = (skillMeta and tonumber(skillMeta.MinHits)) or (skillInfo.hitTimes and tonumber(skillInfo.hitTimes[1])) or 1
@@ -21296,7 +21378,7 @@ Diag.runProtected("Boot:CatchBot", function()
 							local bSkills = getBenchUsableSkills(eleon, candidateId, pdataRep)
 							for _, sName in bSkills do
 								local sInfo = if GameData ~= nil and type(GameData.findSkill) == "function" then GameData.findSkill(sName) else nil
-								if wantedNextPhase == "halve" and isCatchHalveLifeSkill(sName, sInfo) then
+								if (wantedNextPhase == "halve" or wantedNextPhase == "halve1" or wantedNextPhase == "halve2" or wantedNextPhase == "halve3") and isCatchHalveLifeSkill(sName, sInfo) then
 									score = score + 900
 									break
 								elseif wantedNextPhase == "chip" or wantedNextPhase == "holdback" then
@@ -21720,7 +21802,7 @@ Diag.runProtected("Boot:CatchBot", function()
 
 		local targetHpThresh = tonumber(LocalPlayer:GetAttribute("CatchTargetHpPct")) or 20
 		local rawPlateMaxHp = tonumber(LocalPlayer:GetAttribute("CatchPlateMaxHpPct"))
-		local plateMaxHpPct = if rawPlateMaxHp ~= nil then rawPlateMaxHp else 100
+		local plateMaxHpPct = if rawPlateMaxHp ~= nil then math.clamp(rawPlateMaxHp, 1, 100) else 50
 		local forceHoldBack = LocalPlayer:GetAttribute("CatchUseHoldBack") == true
 		local wantHoldBackFirst = forceHoldBack or (targetHpThresh <= 1)
 		local effectiveTargetHp = if wantHoldBackFirst then 1 else targetHpThresh
@@ -21733,6 +21815,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		local step4Tok = if rawStep4 == nil then "none" else normalizeCatchStepToken(rawStep4)
 		local useCustomCatchOrder = (step1Tok ~= "auto" or step2Tok ~= "auto" or (step3Tok ~= "none" and step3Tok ~= "auto") or (step4Tok ~= "none" and step4Tok ~= "auto"))
 		local majorStatus = getEleonMajorStatus(primary.eleon)
+		local sleepPending = Diag.battleAi.sleepMark(primary.eleon, true)
 		local okPdBench, pdataBench = pcall(PlayerData.Find, LocalPlayer)
 		if not okPdBench then pdataBench = nil end
 		local sessionSwapState = CatchBot.swapStateBySession[session]
@@ -21819,15 +21902,15 @@ Diag.runProtected("Boot:CatchBot", function()
 				local isLowEnough = if effectiveTargetHp <= 1
 					then (primary.hp <= 1)
 					else (primary.hpPct <= effectiveTargetHp or primary.hp <= 1)
-				local canThrowPlateNow = (plateMaxHpPct >= 100) or (primary.hpPct <= plateMaxHpPct) or (primary.hp <= 1)
+				local canThrowPlateNow = Diag.battleAi.plateHpAllowed(primary.hp, primary.maxHp, plateMaxHpPct)
 
 				local chosen = nil
 
-				-- V9.1.12: If selected Plate Selection mode picks a Guaranteed plate (e.g. Divineplate in Strongest First
-				-- or on Shiny/Legendary/Mythical in Smart by Rarity), throw it IMMEDIATELY at full HP (100% catch, zero KO risk!)
+				-- V10.6: If selected Plate Selection mode picks a Guaranteed plate (e.g. Divineplate in Strongest First
+				-- or on Shiny/Legendary/Mythical), only throw immediately within the configured HP cap.
 				if not alreadyThrewPlateThisTurn then
 					local prePlateKind, preIsGuaranteed = chooseWeakestLegalPlate(slotOffer, spent, primary.id, primary.meta, turnNumNow)
-					if preIsGuaranteed == true and prePlateKind ~= nil then
+					if preIsGuaranteed == true and prePlateKind ~= nil and canThrowPlateNow then
 						chosen = {
 							Kind = "Capture",
 							FieldSlot = slotOffer.FieldSlot,
@@ -21892,7 +21975,7 @@ Diag.runProtected("Boot:CatchBot", function()
 					for _, swapId in slotOffer.Swaps or {} do
 						if swapId ~= slotOffer.Occupant then
 							local bV = if view ~= nil and view.Eleons ~= nil then view.Eleons[swapId] else nil
-							if bV == nil or (bV.Fainted ~= true and (tonumber(bV.Health) or 1) > 0) then
+							if bV ~= nil and bV.Fainted ~= true and (tonumber(bV.Health) or 0) > 0 then
 								livingBenchCount = livingBenchCount + 1
 							end
 						end
@@ -21962,8 +22045,9 @@ Diag.runProtected("Boot:CatchBot", function()
 				end
 
 				-- V10.0.23: Halve Life Catch Phase (cuts HP by 50% per hit down to <=stopHpPct, hard floor > 2 HP so it NEVER KOs!)
-				local function runHalveLifePhase(stopHpPct, allowBenchSwap)
-					if primary.hp <= 2 or primary.hpPct <= stopHpPct then
+				local function runHalveLifePhase(stopHpPct, allowBenchSwap, exactTarget)
+					-- A half-damage hit leaves ceil(HP/2), so odd max HP must not force an extra hit.
+					if primary.hp <= 2 or (exactTarget and primary.hp <= exactTarget) or (not exactTarget and primary.hpPct <= stopHpPct) then
 						return nil
 					end
 					-- Pass 1: Active Eleon knows usable Halve Life
@@ -22130,14 +22214,15 @@ Diag.runProtected("Boot:CatchBot", function()
 								local analysis = analyzeSafeDamageMove(skillOffer.Name, attacker, primary.eleon, #standingFoes > 1)
 								if analysis ~= nil and analysis.isDamaging and (analysis.eff or 1) > 0 and not analysis.fx.causesDot and not analysis.fx.causesRecoil and not analysis.fx.uncertainDamage then
 									local maxAllowedExp = math.floor(primary.hp * maxExpRatio)
-									if analysis.expectedDmg > 0 and analysis.expectedDmg <= maxAllowedExp and analysis.expectedDmg < primary.hp then
+									local protected = isHighValueCatchMeta(primary.meta)
+									if analysis.expectedDmg > 0 and analysis.expectedDmg <= maxAllowedExp and analysis.expectedDmg < primary.hp and (not protected or analysis.worstMaxDmg < primary.hp) then
 										local targetsAllFoes = analysis.skillInfo.targetingType ~= nil
 											and (string.find(analysis.skillInfo.targetingType, "All", 1, true) ~= nil)
 										local safeAll = true
 										if targetsAllFoes then
 											for _, qt in qualifyingTargets do
 												local qtAna = analyzeSafeDamageMove(skillOffer.Name, attacker, qt.eleon, true)
-												if qtAna == nil or (not qtAna.isHoldBack and (qtAna.fx.uncertainDamage or qtAna.expectedDmg > math.floor(qt.hp * maxExpRatio) or qtAna.expectedDmg >= qt.hp)) then
+												if qtAna == nil or (not qtAna.isHoldBack and (qtAna.fx.uncertainDamage or qtAna.expectedDmg > math.floor(qt.hp * maxExpRatio) or qtAna.expectedDmg >= qt.hp or (isHighValueCatchMeta(qt.meta) and qtAna.worstMaxDmg >= qt.hp))) then
 													safeAll = false
 													break
 												end
@@ -22199,7 +22284,7 @@ Diag.runProtected("Boot:CatchBot", function()
 				end
 
 				local function runStatusPhase(wantedStatus, allowBenchStatusSwap)
-					if majorStatus ~= nil then
+					if majorStatus ~= nil or sleepPending then
 						return nil
 					end
 					if wantedStatus ~= nil and wantedStatus ~= "any" and isTargetImmuneToCatchStatus(wantedStatus, primary.eleon) then
@@ -22257,7 +22342,7 @@ Diag.runProtected("Boot:CatchBot", function()
 					local eff1 = if step1Tok == "auto" then "chip" elseif step1Tok == "none" then nil else step1Tok
 					local eff1IsStatus = (eff1 ~= nil and string.sub(eff1, 1, 7) == "status:")
 					local eff2 = if step2Tok == "auto"
-						then (if eff1IsStatus or eff1 == "halve" or eff1 == "memento" then "chip" elseif useStatusMoves then "status:any" else nil)
+						then (if eff1IsStatus or eff1 == "halve" or eff1 == "halve1" or eff1 == "halve2" or eff1 == "halve3" or eff1 == "memento" then "chip" elseif useStatusMoves then "status:any" else nil)
 						elseif step2Tok == "none" then nil
 						else step2Tok
 					local eff3 = if step3Tok == "none" or step3Tok == "auto" then nil else step3Tok
@@ -22277,7 +22362,7 @@ Diag.runProtected("Boot:CatchBot", function()
 								end
 							end
 							chosen = runMementoMoriPhase(true, nextHint)
-						elseif phaseTok == "halve" then
+						elseif phaseTok == "halve" or phaseTok == "halve1" or phaseTok == "halve2" or phaseTok == "halve3" then
 							local hasLaterChip = false
 							for j = idxPhase + 1, #stepSeq do
 								if stepSeq[j] == "chip" or stepSeq[j] == "holdback" then
@@ -22286,7 +22371,9 @@ Diag.runProtected("Boot:CatchBot", function()
 								end
 							end
 							local halveStopPct = if hasLaterChip or forceHoldBack or targetHpThresh <= 1 then 25 else targetHpThresh
-							chosen = runHalveLifePhase(halveStopPct, true)
+							local halves = tonumber(string.match(phaseTok, "^halve([123])$"))
+							local exactTarget = Diag.battleAi.halveTarget(primary.maxHp, halves)
+							chosen = runHalveLifePhase(halveStopPct, true, exactTarget)
 						elseif phaseTok == "holdback" then
 							if primary.hp > 1 then
 								chosen = runChipPhase(true, true)
@@ -22303,7 +22390,10 @@ Diag.runProtected("Boot:CatchBot", function()
 				else
 					-- Default Auto flow: Step A (Chip/Hold Back) -> Step B (Status w/ immunity check)
 					if chosen == nil and (not isLowEnough or not canThrowPlateNow) and not alreadyThrewPlateThisTurn then
-						chosen = runChipPhase(false)
+						if isHighValueCatchMeta(primary.meta) and primary.hp > 2 and not wantHoldBackFirst then
+							chosen = runHalveLifePhase(math.min(effectiveTargetHp, plateMaxHpPct), true)
+						end
+						if chosen == nil then chosen = runChipPhase(false) end
 					end
 
 					if chosen == nil and useStatusMoves and majorStatus == nil then
@@ -22317,7 +22407,7 @@ Diag.runProtected("Boot:CatchBot", function()
 					or (forceHoldBack and primary.hp <= 1 and useStatusMoves and majorStatus == nil))
 				if chosen == nil and not alreadyThrewPlateThisTurn and allowBenchSwapNow then
 					local needChip = (not isLowEnough or not canThrowPlateNow) and ((effectiveTargetHp <= 1 and primary.hp > 1) or (effectiveTargetHp > 1 and primary.hp > 2) or (not canThrowPlateNow and primary.hp > 2))
-					local needStatus = useStatusMoves and (majorStatus == nil)
+					local needStatus = useStatusMoves and (majorStatus == nil) and not sleepPending
 					if (needChip or needStatus) and typeof(slotOffer.Swaps) == "table" and #slotOffer.Swaps > 0 then
 						local swapState = getOrCreateSwapState()
 						if swapState.count < getMaxCatchSwaps(swapState, false) then
@@ -22358,7 +22448,7 @@ Diag.runProtected("Boot:CatchBot", function()
 						for _, skillOffer in slotOffer.Skills or {} do
 							if skillOffer.Usable then
 								local analysis = analyzeSafeDamageMove(skillOffer.Name, attacker, primary.eleon, #standingFoes > 1)
-								if analysis ~= nil and analysis.isDamaging and (analysis.eff or 1) > 0 and not analysis.fx.causesDot and not analysis.fx.causesRecoil and analysis.expectedDmg > 0 and analysis.expectedDmg < primary.hp then
+								if analysis ~= nil and analysis.isDamaging and (analysis.eff or 1) > 0 and not analysis.fx.causesDot and not analysis.fx.causesRecoil and analysis.expectedDmg > 0 and analysis.expectedDmg < primary.hp and (not isHighValueCatchMeta(primary.meta) or (not analysis.fx.uncertainDamage and analysis.worstMaxDmg < primary.hp)) then
 									local targetsAllFoes = analysis.skillInfo.targetingType ~= nil
 										and (string.find(analysis.skillInfo.targetingType, "All", 1, true) ~= nil)
 									if not targetsAllFoes or #standingFoes == 1 then
@@ -27846,8 +27936,17 @@ Diag.runProtected("Boot:MiscBot", function()
 		return p
 	end
 
+	-- Keep the Survival mute independent of saved alert preferences.
+	function MiscBot.discordAllowedInSurvival(shinyOrTest)
+		return shinyOrTest == true or type(HealBot.isInActiveSurvivalRun) ~= "function"
+			or not HealBot.isInActiveSurvivalRun()
+	end
+
 	local lastWebhookSentAt = 0
-	local function sendDiscordWebhookAsync(title, description, colorHex, fields, forceSend)
+	local function sendDiscordWebhookAsync(title, description, colorHex, fields, forceSend, shinyOrTest)
+		if not MiscBot.discordAllowedInSurvival(shinyOrTest) then
+			return false, "Routine Discord alerts disabled in Survival"
+		end
 		if not forceSend and LocalPlayer:GetAttribute("WebhookEnabled") ~= true then
 			return false, "Webhook disabled"
 		end
@@ -27862,6 +27961,10 @@ Diag.runProtected("Boot:MiscBot", function()
 		local now = os.clock()
 		if not forceSend and now - lastWebhookSentAt < 1.5 then
 			task.wait(1.5 - (now - lastWebhookSentAt))
+		end
+		-- Recheck after rate-limit wait so queued ordinary alerts cannot leak into a newly started run.
+		if not MiscBot.discordAllowedInSurvival(shinyOrTest) then
+			return false, "Routine Discord alerts disabled in Survival"
 		end
 		lastWebhookSentAt = os.clock()
 
@@ -27935,7 +28038,7 @@ Diag.runProtected("Boot:MiscBot", function()
 					{ name = "Min Rarity", value = tostring(LocalPlayer:GetAttribute("WebhookMinRarity") or "Rare"), inline = true },
 					{ name = "Min Grade", value = tostring(LocalPlayer:GetAttribute("WebhookMinGrade") or "A"), inline = true },
 				},
-				true
+				true, true -- explicit manual test remains available
 			)
 			if ok then
 				V5.toast("Test Ping Sent!", "Check your Discord channel (" .. tostring(info) .. ")", 3.8, "info")
@@ -27999,7 +28102,7 @@ Diag.runProtected("Boot:MiscBot", function()
 						"Matched alert: **" .. table.concat(tags, " + ") .. "**",
 						col,
 						fields,
-						false
+						false, hitShiny
 					)
 				end
 			end
@@ -28025,7 +28128,7 @@ Diag.runProtected("Boot:MiscBot", function()
 				{ name = "Rarity", value = tostring(meta.rarity or "?"), inline = true },
 				{ name = "Talent Grade", value = tostring(meta.overallGrade or "?"), inline = true },
 			},
-			false
+			false, meta.shiny == true
 		)
 	end
 
@@ -28050,7 +28153,7 @@ Diag.runProtected("Boot:MiscBot", function()
 			"Successfully registered a new capture!",
 			3462041,
 			fields,
-			false
+			false, meta ~= nil and meta.shiny == true
 		)
 	end
 
@@ -28095,7 +28198,7 @@ Diag.runProtected("Boot:MiscBot", function()
 					{ name = "Distance", value = tostring(dist) .. " studs", inline = true },
 					{ name = "Area", value = areaName, inline = true },
 				},
-				true
+				true, true
 			)
 		end
 	end
@@ -28162,19 +28265,10 @@ Diag.runProtected("Boot:MiscBot", function()
 	end
 
 	function MiscBot.notifySurvival(title, detail, colorInt)
-		if type(THEME._v5.toast) == "function" then
+		-- Local-only status notifications. Never send routine Survival event embeds.
+		if LocalPlayer:GetAttribute("WebhookOnSurvivalEvents") ~= false and type(THEME._v5.toast) == "function" then
 			pcall(THEME._v5.toast, tostring(title or "Survival"), tostring(detail or ""), 5.0, "info")
 		end
-		if LocalPlayer:GetAttribute("WebhookEnabled") ~= true or LocalPlayer:GetAttribute("WebhookOnSurvivalEvents") == false then
-			return
-		end
-		task.spawn(sendDiscordWebhookAsync,
-			"Survival: " .. tostring(title or "Event"),
-			tostring(detail or ""),
-			colorInt or 11177727,
-			{},
-			false
-		)
 	end
 
 	V5.bindTheme(function()
@@ -28437,8 +28531,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 	createToggleRow(
 		survCard,
 		"survival",
-		"Alert on Euphoria / Merchant / Boss",
-		"Toast + Discord alert for 2x RP, Merchant open & Rank 16/32/48 Bosses",
+		"Survival Event Toasts (In-Game Only)",
+		"Local Euphoria, Merchant & Boss alerts. No Discord messages; shiny alerts still work.",
 		"WebhookOnSurvivalEvents"
 	)
 
@@ -28931,8 +29025,13 @@ Diag.runProtected("Boot:SurvivalBot", function()
 			SurvivalBot.smartClear()
 			return
 		end
+		if HealBot.isWarpHealingNow or HealBot.pendingPadReturn ~= nil or os.clock() < (HealBot.warpRouteHoldUntil or 0) then return end
 		local mapId = ArrivalRoute.findLocalMapId(LocalPlayer)
 		if type(mapId) ~= "string" or mapId == "" then return end
+		local lowMap = string.lower(mapId)
+		if SurvivalBot.smartRoute ~= nil and (string.find(lowMap, "town", 1, true) or string.find(lowMap, "lobby", 1, true)) then
+			mapId = SurvivalBot.smartRoute
+		end
 		local root = if type(snap) == "table" and type(snap.Run) == "table" then snap.Run else snap
 		local rank = if type(root) == "table" then tonumber(root.Rank) else nil
 		local runId = if type(root) == "table" then root.RunId or root.SurvivalRunId else nil
@@ -30375,7 +30474,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 				if inSurvival
 					and not HealBot.isScopeOff()
 					and not HealBot.isHealingNow
-					and not HealBot.isWarpHealingNow
+					and not HealBot.isWarpHealingNow and HealBot.pendingPadReturn == nil
 					and (LocalPlayer:GetAttribute("SurvivalPreBossHeal") ~= false or isAutoHealSurvivalWarpPad())
 					and not inBattle
 					and now - lastHealTryAt >= 3.0 then
@@ -30403,18 +30502,18 @@ Diag.runProtected("Boot:SurvivalBot", function()
 						if wantWarp then
 							setSurvStatus("Warping to Heal Pad & returning (keeps Survival)...")
 							warpedOk = HealBot.warpToSamePlaceHealPadAndReturnAsync(function()
-								return isAliveRun() and ClientBattleSession.current() == nil
+								return isAliveRun() and not Diag.isHubPaused() and isAutoHealSurvivalWarpPad()
+									and HealBot.isInActiveSurvivalRun() and ClientBattleSession.current() == nil
 							end, { forceManual = false })
 							if warpedOk then
-								setSurvStatus("Warped to Heal Pad & returned (100% HP/PP, 0 potions!)")
+								setSurvStatus("Pad heal confirmed & returned (no potions used)")
 							end
 						end
-						if not warpedOk
+						if not warpedOk and HealBot.pendingPadReturn == nil
+							and not Diag.isHubPaused() and HealBot.isInActiveSurvivalRun()
 							and LocalPlayer:GetAttribute("SurvivalPreBossHeal") ~= false
-							and type(HealBot.usePotionsToTargetPct) == "function" then
-							local usedN = HealBot.usePotionsToTargetPct(targetPct, function()
-								return isAliveRun() and ClientBattleSession.current() == nil
-							end)
+							and type(HealBot.useSurvivalFallbackBounded) == "function" then
+							local usedN = HealBot.useSurvivalFallbackBounded(targetPct)
 							if usedN > 0 then
 								setSurvStatus(string.format("Used %d Bag Potion(s) to %d%% HP", usedN, targetPct))
 							end
@@ -38015,6 +38114,64 @@ local function isCurrentApexBattle(window, view, session)
 	return false
 end
 
+-- V10.7: Conservative smart HUD classification. This never submits or alters battle actions.
+function Diag.canSmartSkipHud(session)
+	if session == nil or not isAutoFarmGrass() or not isAnyCatchBotActive() then return false end
+	if CatchBot.manualPauseActive or Diag.isHubPaused() or session.IsBoss == true then return false end
+	if isAutoStorylineActive() or isAutoDefeatActive() or isAutoOverworldHunt()
+		or isAutoFightApex() or isAutoCollectChests() or Diag.bossBusy
+		or Diag.materialFarmBusy or Diag.isAutoFightBosses() then return false end
+	if HealBot.isHealingNow or HealBot.isWarpHealingNow then return false end
+	-- Survival needs its original battle UI for special waves and healing recovery.
+	if type(HealBot.isInActiveSurvivalRun) ~= "function" or HealBot.isInActiveSurvivalRun() then return false end
+	if LocalPlayer:GetAttribute("CatchHiddenPassive") == true
+		or LocalPlayer:GetAttribute("CatchPauseHiddenPassive") == true
+		or LocalPlayer:GetAttribute("CatchUnownedPedia") == true
+		or LocalPlayer:GetAttribute("CatchPediaAutoHunt") == true then return false end
+	local trigger = LocalPlayer:GetAttribute("CatchPauseTrigger")
+	if LocalPlayer:GetAttribute("CatchPauseOnGood") == true and (trigger == "GradeA" or trigger == "HiddenPassive") then return false end
+	local mode = CatchBot.activeHuntMode()
+	if mode ~= "ShinyOnly" and mode ~= "SelectedShiny" and mode ~= "Selected" then return false end
+	local view = session:LatestView()
+	local window = session.Choices and session.Choices:Get()
+	if not view or not window or not view.Seats or not view.Seats[session.Seat] then return false end
+	if not isSessionWildBattle(session, view) or isCurrentApexBattle(window, view, session) then return false end
+	if CatchBot.isUncatchableBattle(window, view, session, false) then return false end
+	if window.Stop ~= "choices" and window.Stop ~= "selection" and window.Stop ~= "Selection"
+		and window.Stop ~= nil and window.Stop ~= "" then return false end
+	-- A capture offer is positive evidence of a regular, catchable fight.
+	local captureOffer = false
+	for _, slot in pairs(window.FieldSlots or {}) do
+		if type(slot.CaptureItems) == "table" and #slot.CaptureItems > 0 then captureOffer = true end
+	end
+	if not captureOffer then return false end
+	local count = 0
+	for _, fid in pairs(ViewQuery.fieldEleons(view, nil)) do
+		if ViewQuery.isFoe(view, session.Seat, nil, fid) and ViewQuery.isStanding(view, fid) then
+			count = count + 1
+			local foe = view.Eleons and view.Eleons[fid]
+			local seen = foe and foe.Seen
+			if type(seen) ~= "table" or type(seen.Species) ~= "string" or seen.Species == "" then return false end
+			if ViewQuery.isShiny(foe) ~= false then return false end
+			-- No speculative non-shiny classification; require a visible false flag.
+			if foe.Shiny == true or foe.IsShiny == true or seen.Shiny == true or seen.IsShiny == true then return false end
+			if foe.Shiny ~= false and foe.IsShiny ~= false and seen.Shiny ~= false and seen.IsShiny ~= false then return false end
+			local info = GameData.findEleon(seen.Species)
+			if type(info) ~= "table" or type(info.rarity) ~= "string" then return false end
+			local rarity = info.rarity:lower()
+			if rarity ~= "common" and rarity ~= "normal" then return false end
+			local selected = nil
+			if mode ~= "ShinyOnly" then
+				local targets = CatchBot.getActiveHuntTargets()
+				if type(targets) ~= "table" then return false end
+				selected = targets[seen.Species:lower()] == true
+			end
+			if CatchBot.huntDecision(mode, selected, false, LocalPlayer:GetAttribute("CatchShinies") == true) ~= false then return false end
+		end
+	end
+	return count == 1
+end
+
 local function buildChestEscapePayload(window, session)
 	if window.Stop ~= nil and window.Stop ~= "" and window.Stop ~= "choices" and window.Stop ~= "Selection" then
 		-- Replacement or SkillLearn: pick safe replacement/skip cleanly
@@ -38782,6 +38939,7 @@ end))
 
 -- Refresh header / re-evaluate held wild battle windows when config changes
 local attrWatchKeys = {
+	"SmartRoutineHud",
 	"SurvivalSmartHunt",
 	"SurvivalSmartRoute1",
 	"SurvivalSmartRoute2",
@@ -38918,6 +39076,10 @@ local attrWatchKeys = {
 }
 for _, attrKey in attrWatchKeys do
 	table.insert(conns, LocalPlayer:GetAttributeChangedSignal(attrKey):Connect(function()
+		if LocalPlayer:GetAttribute("SmartRoutineHud") == true and type(Diag.isSkipBattleHud) == "function"
+			and not Diag.isSkipBattleHud() and type(Diag.ensureBattleHudMounted) == "function" then
+			pcall(Diag.ensureBattleHudMounted)
+		end
 		if attrKey == "WorldDisabledRoutesJson" and type(CatchBot.syncDisabledWorldRoutesFromAttr) == "function" then
 			CatchBot.syncDisabledWorldRoutesFromAttr()
 		end
@@ -41314,234 +41476,386 @@ function HealBot.findSamePlacePadProbePos(townId)
 	return nil
 end
 
--- V10.0.18: Direct CFrame Warp to same-place HealingPad & Guaranteed Return to exact saved CFrame!
--- Never calls TRAVEL_TO_MAP or ENTER_GATE -> keeps Survival run intact (rank, points, boosts, cards, merchant)
--- while restoring 100% HP, fainted Eleons, status effects, and all Move Uses (PP) for 0 potions!
+-- Pad success requires a populated party snapshot, not merely a touch event or an empty/partial read.
+function HealBot.padRestoreVerified(before, after)
+	if type(before) ~= "table" or type(after) ~= "table" then return false end
+	if (before.totalCount or 0) <= 0 or (after.totalCount or 0) ~= before.totalCount then return false end
+	return after.allFull == true and (after.faintedCount or 0) == 0
+		and after.hasCurableStatus ~= true and after.needsEnergy ~= true
+end
+
+-- Streaming may yield longer than its requested timeout on a busy mobile client.
+-- Keep it separate from the heal owner; never let it hold the healing/movement lock.
+function HealBot.requestPadStreamBounded(pos, seconds, allowFn)
+	if type(LocalPlayer.RequestStreamAroundAsync) ~= "function" then return false end
+	local complete, succeeded = false, false
+	local worker = task.spawn(function()
+		succeeded = pcall(function() LocalPlayer:RequestStreamAroundAsync(pos, seconds) end)
+		complete = true
+	end)
+	local deadline = os.clock() + seconds + 0.35
+	while not complete and os.clock() < deadline and (allowFn == nil or allowFn()) do
+		task.wait(0.08)
+	end
+	if not complete then pcall(task.cancel, worker) end
+	return complete and succeeded
+end
+
+-- One bounded, cancellation-safe same-place healing operation. Never change servers/routes.
 function HealBot.warpToSamePlaceHealPadAndReturnAsync(allowContinueFn, opts)
-	local forceManual = (typeof(opts) == "table" and opts.forceManual == true)
-	local fromHealNow = (typeof(opts) == "table" and opts.fromHealNow == true)
-	if not isAliveRun() then
-		return false, "Hub stopped"
-	end
-	if ClientBattleSession.current() ~= nil then
-		return false, "Finish the current battle before warping to Heal Pad."
-	end
+	local forceManual = type(opts) == "table" and opts.forceManual == true
+	local fromHealNow = type(opts) == "table" and opts.fromHealNow == true
+	if not isAliveRun() then return false, "Hub stopped" end
+	if ClientBattleSession.current() ~= nil then return false, "Finish current battle before pad heal" end
 	if HealBot.isWarpHealingNow or (HealBot.isHealNowRunning == true and not fromHealNow) then
 		return false, "Warp heal already in progress"
 	end
+	if HealBot.pendingPadReturn ~= nil then return false, "Waiting for prior pad return" end
 	if not forceManual and os.clock() < (HealBot.warpPadFailUntil or 0) then
 		return false, "Pad warp cooling down after prior refusal"
 	end
-
 	local char = LocalPlayer.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hrp == nil or hum == nil or hum.Health <= 0 then
-		return false, "Character unavailable"
-	end
-	if hrp.Anchored then
-		return false, "Character is currently anchored/busy"
-	end
-
-	local prevActiveText = HealBot.activeNowText
-	HealBot.isWarpHealingNow = true
-	HealBot.isHealingNow = true
-	HealBot.activeNowText = "Healing (Warp Pad)"
-	refreshFooterBadge()
+	if not hrp or not hum or hum.Health <= 0 or hrp.Anchored then return false, "Character unavailable/busy" end
 
 	local savedCF = hrp.CFrame
 	local savedPos = savedCF.Position
-	local didMoveChar = false
-	local safetyFloor = nil
-	local function ensureSafetyFloorAt(posVec)
-		if typeof(posVec) ~= "Vector3" then return end
-		if safetyFloor == nil or safetyFloor.Parent == nil then
-			local p = Instance.new("Part")
-			p.Name = "_TagHubWarpSafetyFloor"
-			p.Anchored = true
-			p.CanCollide = true
-			p.CanTouch = false
-			p.CanQuery = false
-			p.Transparency = 1
-			p.Size = Vector3.new(24, 1, 24)
-			p.Parent = workspace
-			safetyFloor = p
-		end
-		safetyFloor.CFrame = CFrame.new(posVec.X, posVec.Y, posVec.Z)
+	local inSurvival = HealBot.isInActiveSurvivalRun()
+	local prevActiveText = HealBot.activeNowText
+	local job = { active = true, moved = false, done = false, owner = coroutine.running(),
+		recoverAt = os.clock() + 50, char = char, root = hrp, savedCF = savedCF, inSurvival = inSurvival }
+	HealBot.warpJob = job
+	HealBot.isWarpHealingNow = true
+	HealBot.isHealingNow = true
+	HealBot.activeNowText = "Healing (Warp Pad)"
+	pcall(refreshFooterBadge)
+
+	local function sameCharacter()
+		return LocalPlayer.Character == char and hrp.Parent ~= nil and hum.Parent ~= nil and hum.Health > 0
 	end
-	local function warpHrpDirect(cf)
-		if hrp == nil or hrp.Parent == nil or hrp.Anchored then
-			return false
-		end
-		if hum ~= nil then
-			hum.Sit = false
-		end
+	local function canMove()
+		return HealBot.warpJob == job and isAliveRun() and sameCharacter() and not hrp.Anchored and ClientBattleSession.current() == nil
+	end
+	local function canHeal()
+		return job.active and HealBot.warpJob == job and canMove() and not Diag.isHubPaused()
+			and (not inSurvival or HealBot.isInActiveSurvivalRun())
+			and (allowContinueFn == nil or allowContinueFn())
+	end
+	local function stopWalk()
+		pcall(SafetyNav.setMoveDir, nil, "healpad")
+		if sameCharacter() then pcall(function() hum:Move(Vector3.zero, false) end) end
+	end
+	local function clearFloor()
+		local p = job.floor
+		job.floor = nil
+		if p ~= nil then pcall(function() p:Destroy() end) end
+	end
+	local function floorAt(pos)
+		clearFloor()
+		local p = Instance.new("Part")
+		job.floor = p
+		p.Name = "_ShinkiHealSafetyFloor"
+		p.Anchored = true
+		p.CanCollide = true
+		p.CanTouch = false
+		p.CanQuery = false
+		p.Transparency = 1
+		p.Size = Vector3.new(24, 1, 24)
+		p.CFrame = CFrame.new(pos)
+		p.Parent = workspace
+	end
+	local function relocate(cf)
+		if not canMove() then return false end
+		job.moved = true
+		hum.Sit = false
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 		hrp.CFrame = cf
-		didMoveChar = true
 		return true
 	end
 
 	local healedOk = false
-	local resultMsg = "No same-place Healing Pad found"
-	local okBody, errBody = pcall(function()
-		SafetyNav.setMoveDir(nil)
-		local curMap = if ArrivalRoute ~= nil and type(ArrivalRoute.findLocalMapId) == "function" then ArrivalRoute.findLocalMapId(LocalPlayer) else nil
-		local townId = (typeof(opts) == "table" and opts.townId) or HealBot.findSamePlaceTownId(curMap)
-		local prevSum = HealBot.getPartySummary()
-
-		local function findPadNow()
-			local p = if typeof(townId) == "string" and townId ~= "" then HealBot.findNearestHealingPad(townId) else nil
-			if p == nil then
-				p = HealBot.findNearestHealingPad(nil)
+	local resultMsg = "Pad did not confirm healing"
+	local deadline = os.clock() + 24
+	local worker = task.spawn(function()
+		local ok, err = pcall(function()
+			SafetyNav.setMoveDir(nil)
+			if not canHeal() then return end
+			local curMap = ArrivalRoute.findLocalMapId(LocalPlayer)
+			local townId = (type(opts) == "table" and opts.townId) or HealBot.findSamePlaceTownId(curMap)
+			local before = HealBot.getPartySummary()
+			if (before.totalCount or 0) == 0 then
+				resultMsg = "Party data unavailable; retry later"
+				return
 			end
-			return p
-		end
-
-		local padPart = findPadNow()
-		if padPart == nil then
-			local probePos = HealBot.findSamePlacePadProbePos(townId)
-			if probePos ~= nil then
-				if type(LocalPlayer.RequestStreamAroundAsync) == "function" then
-					pcall(function()
-						LocalPlayer:RequestStreamAroundAsync(probePos, 3)
-					end)
-					padPart = findPadNow()
-				end
-				if padPart == nil and (allowContinueFn == nil or allowContinueFn()) and ClientBattleSession.current() == nil then
-					ensureSafetyFloorAt(probePos + Vector3.new(0, 12, 0))
-					if warpHrpDirect(CFrame.new(probePos.X, probePos.Y + 15.5, probePos.Z)) then
-						local streamEnd = os.clock() + 1.4
-						while padPart == nil and os.clock() < streamEnd and isAliveRun() and ClientBattleSession.current() == nil do
-							if allowContinueFn ~= nil and not allowContinueFn() then
-								break
+			local function getPad()
+				return HealBot.findNearestHealingPad(townId)
+			end
+			local pad = getPad()
+			if pad == nil then
+				local probe = HealBot.findSamePlacePadProbePos(townId)
+				if probe ~= nil then
+					HealBot.requestPadStreamBounded(probe, 3, canHeal)
+					if not canHeal() then return end
+					pad = getPad()
+					if pad == nil then
+						floorAt(probe + Vector3.new(0, 12, 0))
+						if relocate(CFrame.new(probe + Vector3.new(0, 15.5, 0))) then
+							local streamDeadline = os.clock() + 3
+							while pad == nil and os.clock() < streamDeadline and canHeal() do
+								task.wait(0.15)
+								pad = getPad()
 							end
-							task.wait(0.15)
-							padPart = findPadNow()
 						end
 					end
 				end
 			end
-		end
-
-		if padPart == nil or not padPart:IsDescendantOf(workspace) then
-			resultMsg = "No Healing Pad streamed in for " .. tostring(townId or "current place")
-			return
-		end
-
-		local padPos = padPart.Position
-		HealBot.cachedPadPosByPlace = HealBot.cachedPadPosByPlace or {}
-		HealBot.cachedPadPosByPlace[game.PlaceId] = padPos
-
-		if (allowContinueFn ~= nil and not allowContinueFn()) or ClientBattleSession.current() ~= nil then
-			resultMsg = "Warp cancelled before touching pad"
-			return
-		end
-
-		local startPadAt = HealBot.lastPadHealedAt
-		ensureSafetyFloorAt(Vector3.new(padPos.X, padPos.Y - 1.5, padPos.Z))
-		if not warpHrpDirect(CFrame.new(padPos.X, padPos.Y + 2.4, padPos.Z)) then
-			resultMsg = "Character anchored while warping to pad"
-			return
-		end
-
-		task.wait(0.12)
-		SafetyNav.touchPartOnce(hrp, padPart)
-
-		local nudged = false
-		local deadline = os.clock() + 2.6
-		while os.clock() < deadline and isAliveRun() and ClientBattleSession.current() == nil do
-			if HealBot.lastPadHealedAt > startPadAt then
-				healedOk = true
-				break
+			if not canHeal() then return end
+			if pad == nil or not pad:IsDescendantOf(workspace) then
+				resultMsg = "Healing Pad did not load for " .. tostring(townId)
+				return
 			end
-			local curS = HealBot.getPartySummary()
-			if not prevSum.allFull and (curS.allFull
-				or (curS.faintedCount < prevSum.faintedCount)
-				or (curS.avgLivingPct > prevSum.avgLivingPct + 1.5)
-				or (curS.zeroMoveUsesCount < prevSum.zeroMoveUsesCount)) then
-				healedOk = true
-				break
+			local startPadAt = HealBot.lastPadHealedAt
+			-- Remove the temporary streaming platform before stepping onto the actual pad.
+			clearFloor()
+			for attempt = 1, 3 do
+				if not canHeal() or os.clock() >= deadline then break end
+				if not pad:IsDescendantOf(workspace) then pad = getPad() end
+				if pad == nil then break end
+				local pos = pad.Position
+				HealBot.cachedPadPosByPlace[game.PlaceId] = pos
+				local direction = ({Vector3.new(1,0,0), Vector3.new(-1,0,0), Vector3.new(0,0,1)})[attempt]
+				-- Fast teleport directly to the pad; nudge only a tiny distance toward center.
+				-- Progressively increase the nudge on retries, never walk from the town entrance.
+				local offset = ({1.0, 1.6, 2.3})[attempt]
+				local edge = pos + direction * offset
+				local y = SafetyNav.findGroundY(edge.X, pos.Y, edge.Z, nil)
+				if math.abs(y - pos.Y) > 7 then y = pos.Y + 2.5 end
+				if not relocate(CFrame.new(edge.X, y, edge.Z)) then break end
+				task.wait(0.12)
+				if HealBot.padRestoreVerified(before, HealBot.getPartySummary()) then
+					healedOk = true
+					break
+				end
+				local stepEnd = os.clock() + 0.32
+				while canHeal() and pad:IsDescendantOf(workspace) and os.clock() < stepEnd do
+					local delta = Vector3.new(pos.X - hrp.Position.X, 0, pos.Z - hrp.Position.Z)
+					if delta.Magnitude < 0.5 then break end
+					SafetyNav.setMoveDir(delta, "healpad")
+					task.wait(0.04)
+				end
+				stopWalk()
+				if not canHeal() or not pad:IsDescendantOf(workspace) then break end
+				-- An obstructed or slow nudge does not require a long walk. Blink to center.
+				local centerY = SafetyNav.findGroundY(pos.X, pos.Y, pos.Z, nil)
+				if math.abs(centerY - pos.Y) > 7 then centerY = pos.Y + 2.5 end
+				if (Vector3.new(hrp.Position.X - pos.X, 0, hrp.Position.Z - pos.Z)).Magnitude > 0.75 then
+					relocate(CFrame.new(pos.X, centerY, pos.Z))
+					task.wait(0.10)
+				end
+				if canHeal() and pad:IsDescendantOf(workspace) then
+					SafetyNav.touchPartOnce(hrp, pad)
+				end
+				local verifyUntil = math.min(deadline, os.clock() + 3.5)
+				while job.active and isAliveRun() and sameCharacter() and os.clock() < verifyUntil do
+					local after = HealBot.getPartySummary()
+					if HealBot.padRestoreVerified(before, after) then
+						healedOk = true
+						break
+					end
+					-- Allow server party data to catch up after a pad event/brief character lock.
+					if ClientBattleSession.current() ~= nil or Diag.isHubPaused() then break end
+					task.wait(0.15)
+				end
+				if healedOk then break end
+				Diag.log("WARN", "HealWarpPad", "Pad attempt " .. tostring(attempt) .. " not confirmed; retrying")
+				if not canHeal() then break end
 			end
-			if forceManual and prevSum.allFull and (os.clock() - (deadline - 2.6)) >= 0.45 then
-				healedOk = true
-				break
+			if not healedOk and HealBot.lastPadHealedAt > startPadAt then
+				resultMsg = "Pad event received but party restoration not confirmed"
+			elseif healedOk then
+				resultMsg = "Pad restoration confirmed"
 			end
-			if not nudged and (os.clock() - (deadline - 2.6)) >= 0.55 then
-				nudged = true
-				warpHrpDirect(CFrame.new(padPos.X + 0.4, padPos.Y + 2.2, padPos.Z))
-				SafetyNav.touchPartOnce(hrp, padPart)
-			end
-			if allowContinueFn ~= nil and not allowContinueFn() then
+		end)
+		if not ok then resultMsg = "Pad error: " .. tostring(err) end
+		job.done = true
+	end)
+
+	job.worker = worker
+	-- Outer owner stays responsive even if the worker or stream request stalls.
+	local okWait, waitErr = pcall(function()
+		while not job.done and isAliveRun() and sameCharacter() and os.clock() < deadline do
+			if Diag.isHubPaused() or (allowContinueFn ~= nil and not allowContinueFn()) then
+				resultMsg = "Pad heal cancelled"
 				break
 			end
 			task.wait(0.10)
 		end
+	end)
+	if HealBot.warpJob ~= job then return false, "Pad watchdog recovered abandoned job" end
+	if not okWait then resultMsg = "Pad monitor error: " .. tostring(waitErr) end
+	job.active = false
+	if not job.done then
+		pcall(task.cancel, worker)
+		healedOk = false
+		if resultMsg == "Pad did not confirm healing" then resultMsg = "Pad heal timed out" end
+	end
+	pcall(stopWalk)
+	pcall(clearFloor)
 
-		if healedOk then
-			HealBot.warpPadFailUntil = 0
-			resultMsg = if prevSum.allFull
-				then ("Already full — warped to " .. tostring(townId) .. " Pad & returned!")
-				else ("Warped to " .. tostring(townId) .. " Heal Pad & returned! (Survival kept)")
-			Diag.log("INFO", "HealBot", "Warp-to-Pad healed at " .. tostring(townId) .. " (Survival preserved)")
-		else
-			resultMsg = "Pad did not trigger heal within 2.6s (falling back to Bag Potions)"
+	-- Return even on pad timeout or cancellation. Do not force-unanchor or move during a battle.
+	-- A separate bounded return phase handles slow streaming and transient character locks.
+	local returned = not job.moved
+	local okReturn, returnErr = pcall(function()
+		if not job.moved or not isAliveRun() or not sameCharacter() then return end
+		HealBot.requestPadStreamBounded(savedPos, 2, function() return isAliveRun() and sameCharacter() end)
+		local returnUntil = os.clock() + 14
+		local stableSince = nil
+		while HealBot.warpJob == job and isAliveRun() and sameCharacter() and os.clock() < returnUntil do
+			if canMove() then
+				if (hrp.Position - savedPos).Magnitude <= 8 then
+					stableSince = stableSince or os.clock()
+					if os.clock() - stableSince >= 0.45 then returned = true; break end
+				else
+					stableSince = nil
+					if job.floor == nil then floorAt(savedPos - Vector3.new(0, 3.5, 0)) end
+					relocate(savedCF)
+				end
+			else
+				stableSince = nil
+			end
+			task.wait(0.15)
 		end
 	end)
+	if HealBot.warpJob ~= job then return false, "Pad watchdog recovered abandoned return" end
+	local floor = job.floor
+	job.floor = nil
+	if floor ~= nil then task.delay(0.6, function() pcall(function() floor:Destroy() end) end) end
 
-	-- GUARANTEED return to exact saved CFrame (even on timeout, error, or cancel!)
-	if didMoveChar and ClientBattleSession.current() == nil and hrp ~= nil and hrp.Parent ~= nil then
-		if type(LocalPlayer.RequestStreamAroundAsync) == "function" then
-			pcall(function()
-				LocalPlayer:RequestStreamAroundAsync(savedPos, 2)
-			end)
+	-- Release ownership before touching UI/logs. Never restore stale busy state.
+	if HealBot.warpJob == job then
+		HealBot.warpJob = nil
+		HealBot.isWarpHealingNow = false
+		HealBot.isHealingNow = HealBot.isHealNowRunning == true
+		HealBot.activeNowText = HealBot.isHealNowRunning == true and prevActiveText or nil
+	end
+	HealBot.warpRouteHoldUntil = os.clock() + 3
+	if job.moved and returned then
+		pcall(SafetyNav.invalidateCaches)
+		CatchBot.lastObservedMapId = nil
+		CatchBot.healResumeSerial = (CatchBot.healResumeSerial or 0) + 1
+		if Diag.worldSync ~= nil then Diag.worldSync.canResumeTrueSince = 0 end
+	end
+	if not okReturn then resultMsg = "Pad return error: " .. tostring(returnErr) end
+	if not returned then
+		resultMsg = "Pad return not confirmed; movement lock released (check character)"
+		if job.moved and isAliveRun() and sameCharacter() then
+			HealBot.pendingPadReturn = { char = char, root = hrp, cf = savedCF, inSurvival = inSurvival,
+				untilAt = os.clock() + 25 }
+			resultMsg = "Pad return delayed; automatic recovery queued (25s limit)"
 		end
-		ensureSafetyFloorAt(Vector3.new(savedPos.X, savedPos.Y - 3.5, savedPos.Z))
-		pcall(function()
-			if hum ~= nil then hum.Sit = false end
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-			hrp.CFrame = savedCF
-		end)
-		task.wait(0.08)
-		pcall(function()
-			if hrp ~= nil and hrp.Parent ~= nil and not hrp.Anchored and (hrp.Position - savedPos).Magnitude > 8 then
-				hrp.AssemblyLinearVelocity = Vector3.zero
-				hrp.AssemblyAngularVelocity = Vector3.zero
-				hrp.CFrame = savedCF
-			end
-		end)
 	end
-	if safetyFloor ~= nil then
-		local floorRef = safetyFloor
-		task.delay(0.6, function()
-			pcall(function()
-				if floorRef ~= nil and floorRef.Parent ~= nil then
-					floorRef:Destroy()
-				end
-			end)
-		end)
-	end
-
-	-- V10.0.22: Derive isHealingNow from live ownership flags (never restore a stale saved boolean!)
-	HealBot.isWarpHealingNow = false
-	HealBot.isHealingNow = (HealBot.isHealNowRunning == true)
-	HealBot.activeNowText = if HealBot.isHealNowRunning == true then prevActiveText else nil
-	if not okBody then
-		Diag.log("ERR", "HealWarpPad", tostring(errBody))
-		resultMsg = "Warp error: " .. tostring(errBody)
-	end
-	if not healedOk and not forceManual then
+	local success = healedOk and returned and okReturn
+	if success then
+		HealBot.warpPadFailUntil = 0
+		HealBot.backoffUntil = 0
+		resultMsg = "Pad heal confirmed & returned"
+	elseif not forceManual then
 		HealBot.warpPadFailUntil = os.clock() + 45
+		HealBot.backoffUntil = os.clock() + 12
 	end
-	if healedOk then
-		HealBot.setStatus(resultMsg)
-	elseif forceManual then
-		HealBot.setStatus(resultMsg)
+	pcall(Diag.log, success and "INFO" or "WARN", "HealWarpPad", resultMsg)
+	pcall(HealBot.setStatus, resultMsg)
+	pcall(refreshFooterBadge)
+	return success, resultMsg
+end
+
+-- Late unlock recovery for the same character only. Yield while a real battle is active;
+-- clear the marker on expiry, run end, respawn or manual hub pause.
+function HealBot.recoverAbandonedPadJob()
+	local job = HealBot.warpJob
+	if type(job) ~= "table" then return false end
+	local expired = os.clock() >= (job.recoverAt or math.huge)
+	local dead = job.owner ~= nil and coroutine.status(job.owner) == "dead"
+	if not expired and not dead then return false end
+	job.active = false
+	if job.worker ~= nil and not job.done then pcall(task.cancel, job.worker) end
+	pcall(SafetyNav.setMoveDir, nil, "healpad")
+	if job.floor ~= nil then pcall(function() job.floor:Destroy() end); job.floor = nil end
+	HealBot.warpJob = nil
+	HealBot.isWarpHealingNow = false
+	HealBot.isHealingNow = HealBot.isHealNowRunning == true
+	if not HealBot.isHealingNow then HealBot.activeNowText = nil end
+	HealBot.warpPadFailUntil = os.clock() + 45
+	HealBot.backoffUntil = os.clock() + 12
+	if job.moved and LocalPlayer.Character == job.char and job.root.Parent ~= nil
+		and (not job.inSurvival or HealBot.isInActiveSurvivalRun()) then
+		HealBot.pendingPadReturn = { char = job.char, root = job.root, cf = job.savedCF,
+			inSurvival = job.inSurvival, untilAt = os.clock() + 25 }
 	end
-	refreshFooterBadge()
-	return healedOk, resultMsg
+	pcall(Diag.log, "WARN", "HealWarpPad", "Independent watchdog recovered abandoned pad owner")
+	pcall(refreshFooterBadge)
+	return true
+end
+
+function HealBot.servicePendingPadReturn()
+	local rec = HealBot.pendingPadReturn
+	if rec == nil then return false end
+	if not isAliveRun() or os.clock() >= rec.untilAt or LocalPlayer.Character ~= rec.char
+		or rec.root.Parent == nil or (rec.inSurvival and not HealBot.isInActiveSurvivalRun()) then
+		HealBot.pendingPadReturn = nil
+		pcall(Diag.log, "WARN", "HealWarpPad", "Late pad return expired or character/run changed; released")
+		return false
+	end
+	if Diag.isHubPaused() or ClientBattleSession.current() ~= nil or rec.root.Anchored then return true end
+	if HealBot.isHealingNow then return true end
+	local hum = rec.char:FindFirstChildOfClass("Humanoid")
+	if hum == nil or hum.Health <= 0 then HealBot.pendingPadReturn = nil; return false end
+	local ok, arrived = pcall(function()
+		if (rec.root.Position - rec.cf.Position).Magnitude > 8 then
+			hum.Sit = false
+			rec.root.AssemblyLinearVelocity = Vector3.zero
+			rec.root.AssemblyAngularVelocity = Vector3.zero
+			rec.root.CFrame = rec.cf
+			rec.stableSince = nil
+			return false
+		end
+		rec.stableSince = rec.stableSince or os.clock()
+		return os.clock() - rec.stableSince >= 0.45
+	end)
+	if ok and arrived then
+		HealBot.pendingPadReturn = nil
+		HealBot.warpRouteHoldUntil = os.clock() + 3
+		pcall(SafetyNav.invalidateCaches)
+		CatchBot.lastObservedMapId = nil
+		CatchBot.healResumeSerial = (CatchBot.healResumeSerial or 0) + 1
+		if Diag.worldSync ~= nil then Diag.worldSync.canResumeTrueSince = 0 end
+		pcall(Diag.log, "INFO", "HealWarpPad", "Late pad return recovered; hunting can resume")
+		return false
+	end
+	return true
+end
+
+function HealBot.waitForBagUseBounded(itemId, targetId)
+	local done, ok, used = false, false, false
+	local worker = task.spawn(function()
+		ok, used = pcall(function()
+			local req = Nodes.BAG_USE_ITEM:request(itemId, targetId, false)
+			req:Timeout(8, function() end)
+			return req:Wait()
+		end)
+		done = true
+	end)
+	local deadline = os.clock() + 9
+	while not done and isAliveRun() and os.clock() < deadline do task.wait(0.10) end
+	if not done then
+		pcall(task.cancel, worker)
+		HealBot.bagUncertainUntil = os.clock() + 12
+		pcall(Diag.log, "WARN", "HealBot", "Bag request unconfirmed; stopped item use and released waiter")
+		return false
+	end
+	return ok and used == true
 end
 
 function HealBot.usePotionsToTargetPct(targetPct, allowFn, opts)
@@ -41686,18 +42000,53 @@ function HealBot.usePotionsToTargetPct(targetPct, allowFn, opts)
 		if targetMember == nil or pickItemId == nil then
 			break
 		end
-		local okReq, usedOk = pcall(function()
-			local req = Nodes.BAG_USE_ITEM:request(pickItemId, targetMember.id, false)
-			req:Timeout(8, function() end)
-			return req:Wait()
-		end)
-		if not okReq or usedOk ~= true then
+		if os.clock() < (HealBot.bagUncertainUntil or 0) or not HealBot.waitForBagUseBounded(pickItemId, targetMember.id) then
 			break
 		end
 		usedCount = usedCount + 1
 		task.wait(0.14)
 	end
 	return usedCount
+end
+
+-- The Survival coordinator must not hang forever on an item request after a failed pad.
+-- Only the existing enabled bag-item choices are used, and no new requests start after the deadline.
+function HealBot.useSurvivalFallbackBounded(targetPct)
+	if HealBot.isHealingNow or HealBot.pendingPadReturn ~= nil or not HealBot.isInActiveSurvivalRun() then return 0 end
+	local job = { active = true, done = false, used = 0 }
+	HealBot.survivalFallbackJob = job
+	HealBot.isHealNowRunning = true
+	HealBot.isHealingNow = true
+	HealBot.activeNowText = "Healing (Survival Bag)"
+	pcall(refreshFooterBadge)
+	local deadline = os.clock() + 20
+	local function allow()
+		return job.active and isAliveRun() and not Diag.isHubPaused()
+			and HealBot.isInActiveSurvivalRun() and ClientBattleSession.current() == nil
+			and LocalPlayer:GetAttribute("SurvivalPreBossHeal") ~= false and os.clock() < deadline
+	end
+	local worker = task.spawn(function()
+		local ok, n = pcall(HealBot.usePotionsToTargetPct, targetPct, allow)
+		if ok then job.used = tonumber(n) or 0 end
+		job.done = true
+	end)
+	-- Give the last request its normal 8s timeout before canceling the local waiter.
+	local hardDeadline = deadline + 9
+	while not job.done and isAliveRun() and os.clock() < hardDeadline do task.wait(0.12) end
+	job.active = false
+	if not job.done then pcall(task.cancel, worker) end
+	if HealBot.survivalFallbackJob == job then
+		HealBot.survivalFallbackJob = nil
+		HealBot.isHealNowRunning = false
+		HealBot.isHealingNow = HealBot.isWarpHealingNow == true
+		HealBot.activeNowText = nil
+	end
+	if not job.done then
+		HealBot.backoffUntil = os.clock() + 12
+		pcall(Diag.log, "WARN", "HealWarpPad", "Survival bag fallback timed out; released healing lock")
+	end
+	pcall(refreshFooterBadge)
+	return job.used
 end
 
 function HealBot.shouldYieldPriority()
@@ -41715,7 +42064,7 @@ function HealBot.shouldYieldPriority()
 end
 
 function HealBot.healNowAsync(forceManual)
-	if HealBot.isHealNowRunning == true or HealBot.isWarpHealingNow == true or HealBot.isHealingNow or not isAliveRun() then
+	if HealBot.isHealNowRunning == true or HealBot.isWarpHealingNow == true or HealBot.isHealingNow or HealBot.pendingPadReturn ~= nil or not isAliveRun() then
 		return false
 	end
 	if ClientBattleSession.current() ~= nil then
@@ -41737,6 +42086,8 @@ function HealBot.healNowAsync(forceManual)
 		return true
 	end
 
+	local healOwner = coroutine.running()
+	HealBot.generalHealOwner = healOwner
 	HealBot.isHealNowRunning = true
 	HealBot.isHealingNow = true
 	HealBot.activeNowText = "Healing"
@@ -41746,7 +42097,7 @@ function HealBot.healNowAsync(forceManual)
 	local okRun, errRun = pcall(function()
 		SafetyNav.setMoveDir(nil)
 		local allowFn = function()
-			return isAliveRun() and (forceManual or isAutoHealEnabled()) and ClientBattleSession.current() == nil
+			return HealBot.generalHealOwner == healOwner and isAliveRun() and not Diag.isHubPaused() and (forceManual or isAutoHealEnabled()) and ClientBattleSession.current() == nil
 		end
 
 		local okD, pdata = pcall(PlayerData.Find, LocalPlayer)
@@ -41759,7 +42110,7 @@ function HealBot.healNowAsync(forceManual)
 		-- V10.0.7: Passive Story-Craft Cap-Unblock (runs BEFORE Heal Pad / Route Heal Tree / regular Potions!)
 		-- When a Story/Side Crafting quest is capped (e.g. 5/5 Ultra Revival Potion) and a party member naturally
 		-- fainted/took HP loss/status/energy loss, spend 1 BEFORE free healing and immediately craft the replacement!
-		if StoryBot ~= nil and StoryBot.cappedCraftItem ~= nil and type(StoryBot.tryPassiveConsumeCappedCraftItemAsync) == "function" then
+		if not inSurvival and StoryBot ~= nil and StoryBot.cappedCraftItem ~= nil and type(StoryBot.tryPassiveConsumeCappedCraftItemAsync) == "function" then
 			local okCap, consumedCap = pcall(StoryBot.tryPassiveConsumeCappedCraftItemAsync, pdata)
 			if okCap and consumedCap == true then
 				summary = HealBot.getPartySummary()
@@ -41793,6 +42144,7 @@ function HealBot.healNowAsync(forceManual)
 			HealBot.setStatus("Warping to Heal Pad & returning (keeps Survival)...")
 			refreshFooterBadge()
 			local warpOk = HealBot.warpToSamePlaceHealPadAndReturnAsync(allowFn, { forceManual = forceManual, fromHealNow = true })
+			if HealBot.pendingPadReturn ~= nil then return end
 			if warpOk then
 				summary = HealBot.getPartySummary()
 				if (forceManual and summary.allFull) or (not forceManual and not summary.needsHeal) then
@@ -41920,6 +42272,7 @@ function HealBot.healNowAsync(forceManual)
 					HealBot.setStatus("Warping to " .. chosenTown .. " Heal Pad & returning...")
 					refreshFooterBadge()
 					local fastWarpOk = HealBot.warpToSamePlaceHealPadAndReturnAsync(allowFn, { forceManual = forceManual, townId = chosenTown, fromHealNow = true })
+					if HealBot.pendingPadReturn ~= nil then return end
 					if fastWarpOk then
 						summary = HealBot.getPartySummary()
 						if (forceManual and summary.allFull) or (not forceManual and not summary.needsHeal) then
@@ -41999,6 +42352,8 @@ function HealBot.healNowAsync(forceManual)
 		end
 	end)
 
+	if HealBot.generalHealOwner ~= healOwner then return false end
+	HealBot.generalHealOwner = nil
 	HealBot.isHealNowRunning = false
 	HealBot.isHealingNow = (HealBot.isWarpHealingNow == true)
 	HealBot.activeNowText = if HealBot.isWarpHealingNow == true then "Healing (Warp Pad)" else nil
@@ -42019,9 +42374,50 @@ function HealBot.healNowAsync(forceManual)
 	return healedOk
 end
 
+-- The automatic Survival healer has its own bounded worker, so canceling a stalled request
+-- never terminates the main auto-heal loop or the Survival coordinator.
+function HealBot.runSurvivalAutoHealBounded()
+	if HealBot.survivalAutoHealJob ~= nil or HealBot.isHealingNow or HealBot.pendingPadReturn ~= nil then return false end
+	local job = { done = false, result = false, untilAt = os.clock() + 85 }
+	HealBot.survivalAutoHealJob = job
+	job.worker = task.spawn(function()
+		local ok, res = pcall(HealBot.healNowAsync, false)
+		job.result = ok and res == true
+		job.done = true
+	end)
+	while HealBot.survivalAutoHealJob == job and not job.done and isAliveRun() and os.clock() < job.untilAt do
+		task.wait(0.15)
+	end
+	if HealBot.survivalAutoHealJob == job then HealBot.releaseSurvivalAutoHealJob(job) end
+	return job.result
+end
+
+function HealBot.releaseSurvivalAutoHealJob(job)
+	if HealBot.survivalAutoHealJob ~= job then return false end
+	-- Only recover a warp belonging to this specific worker, never another active request.
+	if HealBot.warpJob ~= nil and HealBot.warpJob.owner == job.worker then
+		HealBot.warpJob.recoverAt = 0
+		HealBot.recoverAbandonedPadJob()
+	end
+	if not job.done and job.worker ~= nil then pcall(task.cancel, job.worker) end
+	if job.worker ~= nil and HealBot.generalHealOwner == job.worker then
+		HealBot.generalHealOwner = nil
+		HealBot.isHealNowRunning = false
+		HealBot.isHealingNow = HealBot.isWarpHealingNow == true
+		if not HealBot.isHealingNow then HealBot.activeNowText = nil end
+		HealBot.backoffUntil = os.clock() + 12
+	end
+	HealBot.survivalAutoHealJob = nil
+	if not job.done then
+		pcall(Diag.log, "WARN", "HealBot", "Survival auto-heal deadline exceeded; released owner")
+		pcall(refreshFooterBadge)
+	end
+	return true
+end
+
 task.spawn(function()
 	while isAliveRun() and gui.Parent ~= nil do
-		task.wait(0.45)
+		task.wait(0.35)
 		-- V10.0.22: Self-healing watchdog — if isHealingNow is ever stuck true while neither heal coroutine owns it, clear immediately!
 		if HealBot.isHealingNow == true and HealBot.isHealNowRunning ~= true and HealBot.isWarpHealingNow ~= true then
 			HealBot.isHealingNow = false
@@ -42029,19 +42425,35 @@ task.spawn(function()
 			Diag.log("WARN", "HealBot", "Cleared stale isHealingNow lock (neither healNowAsync nor warpHeal active)")
 			refreshFooterBadge()
 		end
+		pcall(HealBot.recoverAbandonedPadJob)
+		local autoJob = HealBot.survivalAutoHealJob
+		if autoJob and (autoJob.done or os.clock() >= autoJob.untilAt) then
+			pcall(HealBot.releaseSurvivalAutoHealJob, autoJob)
+		end
+		if HealBot.pendingPadReturn ~= nil then pcall(HealBot.servicePendingPadReturn) end
+	end
+end)
+
+task.spawn(function()
+	while isAliveRun() and gui.Parent ~= nil do
+		task.wait(0.45)
 		local PrioH = THEME._v5.priority
 		local healYield = PrioH ~= nil and PrioH.shouldYield("heal") == true
 		local wipedUrgent = PrioH ~= nil and PrioH.isTeamWipedUrgent() == true
 		if isAutoHealEnabled()
 			and not Diag.isHubPaused()
-			and not HealBot.isHealingNow
+			and not HealBot.isHealingNow and HealBot.pendingPadReturn == nil
 			and ClientBattleSession.current() == nil
 			and isWorldFreeForMove()
 			and HealBot.shouldYieldPriority()
 			and (wipedUrgent or not healYield) then
 			SafetyNav.setMoveDir(nil)
 			Diag.runProtected("HealAutoLoop", function()
-				HealBot.healNowAsync(false)
+				if HealBot.isInActiveSurvivalRun() then
+					HealBot.runSurvivalAutoHealBounded()
+				else
+					HealBot.healNowAsync(false)
+				end
 			end)
 		end
 	end
@@ -53345,9 +53757,18 @@ Diag.runProtected("Boot:WorldRunners", function()
 	task.spawn(function()
 		local roamBlockedUntil = CatchBot.roamBlockedUntil
 		local lastRoamMapId = nil
+		local observedHealResume = CatchBot.healResumeSerial or 0
 		while isAliveRun() and gui.Parent ~= nil do
 			task.wait(0.1)
 			local okStep, errStep = xpcall(function()
+				if observedHealResume ~= (CatchBot.healResumeSerial or 0) then
+					observedHealResume = CatchBot.healResumeSerial or 0
+					SafetyNav.setMoveDir(nil, "catch")
+					resetGrassTracking()
+					patchNoSpotSince = nil
+					lastGrassMapId = nil
+					anchoredSince = nil
+				end
 				if not (isAutoFarmGrass() or isAutoOverworldHunt() or isAutoFightApex()) then
 					SafetyNav.setMoveDir(nil, "catch")
 					resetGrassTracking()
@@ -53432,10 +53853,15 @@ Diag.runProtected("Boot:WorldRunners", function()
 					-- V10.0.3: Tightened wild grass/roam settle (0.05s + 0.15s); Apex challenges still enforce full 1.0s settle inside challengeApexTarget!
 					task.wait(0.05)
 					waitForWorldResume(10, function() return isAutoFarmGrass() or isAutoOverworldHunt() or isAutoFightApex() end, 0.15)
-					if type(CatchBot.scanApexTargets) == "function" then
+					local grassOnlyFast = LocalPlayer:GetAttribute("FastGrassApproach") == true and isAutoFarmGrass()
+						and not isAutoFightApex() and not isAutoOverworldHunt() and not isAutoDefeatActive()
+						and not Diag.isAutoFightBosses() and not isAutoStorylineActive()
+						and not isAutoCollectChests() and not (type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive())
+					if not grassOnlyFast and type(CatchBot.scanApexTargets) == "function" then
 						pcall(CatchBot.scanApexTargets, true)
 					end
-					if type(THEME._ui.refreshAllEntryStates) == "function" then
+					if (not grassOnlyFast or (expandedShell.Visible and (activeTab == "npc" or activeTab == "home")))
+						and type(THEME._ui.refreshAllEntryStates) == "function" then
 						pcall(THEME._ui.refreshAllEntryStates)
 					end
 					return
@@ -53977,6 +54403,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 				catchHasActiveWork = huntedSomething or (isAutoFarmGrass() and not grassYieldToHigher)
 				if not huntedSomething and not grassYieldToHigher and isAutoFarmGrass() and ClientBattleSession.current() == nil and isWorldFreeForMove() then
 					local now = os.clock()
+					local fastGrass = LocalPlayer:GetAttribute("FastGrassApproach") == true
 					local graceRem = if type(CatchBot.getOverworldGraceRemaining) == "function" then CatchBot.getOverworldGraceRemaining() else 0
 					local inGraceNow = graceRem > 0.05
 					if inGraceNow then
@@ -54095,7 +54522,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 							activeSpotSince = now
 						elseif inGraceNow then
 							activeSpotSince = now
-						elseif now - activeSpotSince >= 8.0 then
+						elseif now - activeSpotSince >= (if fastGrass then 5.5 else 8.0) then
 							-- Rotate away from stale/unreachable shaking spots (even when only 1 spot exists -> fall back to anchor walk!)
 							badSpotUntil[chosenRec.key] = now + 14
 							activeSpotKey = nil
@@ -54119,16 +54546,26 @@ Diag.runProtected("Boot:WorldRunners", function()
 						local dy = math.abs(spotLivePos.Y - hrp.Position.Y)
 						local stuckLong = (not isBlockedByBody) and (now - lastGrassMovedAt >= 2.2) and (now - lastGrassHopAt >= 2.0)
 
-						if (flatDist > 12 or dy > 4.5 or stuckLong) and not isBlockedByBody then
+						if (flatDist > (if fastGrass then 8 else 12) or dy > 4.5 or stuckLong) and not isBlockedByBody then
 							local gy, hasFloor = SafetyNav.findGroundY(spotLivePos.X, spotLivePos.Y, spotLivePos.Z)
 							if not hasFloor or math.abs(gy - spotLivePos.Y) > 6 then
 								gy = spotLivePos.Y + 2.5
 							end
 							lastGrassHopAt = now
-							moveCharacterSafeHop(CFrame.new(spotLivePos.X, gy, spotLivePos.Z), isAutoFarmGrass)
+							-- Existing safe-hop path. Recheck ownership, pause, session and healing before moving.
+							local function grassStillAllowed()
+								return isAliveRun() and isAutoFarmGrass() and ClientBattleSession.current() == nil
+									and not CatchBot.manualPauseActive and not Diag.isHubPaused()
+									and not HealBot.isHealingNow and not HealBot.isWarpHealingNow
+									and (PrioK == nil or not PrioK.shouldYield("catch"))
+									and ArrivalRoute.findLocalMapId(LocalPlayer) == mapId
+							end
+							if not grassStillAllowed() then SafetyNav.setMoveDir(nil, "catch"); return end
+							moveCharacterSafeHop(CFrame.new(spotLivePos.X, gy, spotLivePos.Z), grassStillAllowed)
 							lastGrassPos = hrp.Position
 							lastGrassMovedAt = now
-							task.wait(0.08)
+							task.wait(if fastGrass then 0.04 else 0.08)
+							if not grassStillAllowed() then SafetyNav.setMoveDir(nil, "catch"); return end
 							spotLivePos = SafetyNav.getLiveSpotPosition(spot) or spotLivePos
 						end
 
@@ -54138,7 +54575,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 							if flatDiff.Magnitude > 1.4 then
 								SafetyNav.setMoveDir(flatDiff, "catch")
 							else
-								if now - lastOrbitSwitch >= 0.42 then
+								if now - lastOrbitSwitch >= (if fastGrass then 0.28 else 0.42) then
 									lastOrbitSwitch = now
 									patrolPhase = (patrolPhase % 6) + 1
 								end
@@ -54168,7 +54605,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 							if inGraceNow then
 								CatchBot.setStatus(("Grace %.1fs — ready on ! spot%s"):format(graceRem, pTag))
 							else
-								CatchBot.setStatus(("Shaking Grass (%s%s): %.0f st"):format(spot.kind, pTag, flatDist))
+								CatchBot.setStatus(("%sGrass (%s%s): %.0f st"):format(if fastGrass then "Fast " else "Shaking ", spot.kind, pTag, flatDist))
 							end
 						end
 					else
@@ -54204,7 +54641,9 @@ Diag.runProtected("Boot:WorldRunners", function()
 						end
 						if grassPart == nil and allowedPatches ~= nil then
 							-- If pinned patch still isn't loaded or is fully covered by a trigger volume, fall back to any safe area grass rather than freezing idle!
-							grassPart, grassAnchorPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, nil, nil)
+							if not fastGrass or allowedPatches == nil then
+								grassPart, grassAnchorPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, nil, nil)
+							end
 						end
 						if grassPart == nil then
 							SafetyNav.setMoveDir(nil, "catch")
@@ -54276,7 +54715,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 						end
 						local altPref = if #orderedPatches > 0 then orderedPatches[patchRotateIdx] else nil
 						local altPart, altPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, allowedPatches, altPref)
-						if altPart == nil or (altPos ~= nil and (altPos - hrp.Position).Magnitude < 14) then
+						if (not fastGrass or allowedPatches == nil) and (altPart == nil or (altPos ~= nil and (altPos - hrp.Position).Magnitude < 14)) then
 							altPart, altPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, nil, nil)
 						end
 						if altPos ~= nil then
