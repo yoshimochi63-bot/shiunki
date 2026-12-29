@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-grace-test"
+	local HUB_VERSION = "v10.7.3-motion-trace"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -16340,7 +16340,7 @@ do
 
 	LocalPlayer:SetAttribute("GraceEncounterDiagnostics", false)
 	local traceCard = makeSectionCard(outputPage, 2, "bug", "Grace & Encounter Diagnostics")
-	createToggleRow(traceCard, "output", "Record Encounter Timings", "Observe only; Copy Snapshot includes the local trace.", "GraceEncounterDiagnostics")
+	createToggleRow(traceCard, "output", "Record Encounter Timings", "Observe only: move normally or stand still. Copy Snapshot includes the motion trace.", "GraceEncounterDiagnostics")
 	local traceRow = appendCardRow(traceCard, 34)
 	local traceStatusLbl = Instance.new("TextLabel")
 	traceStatusLbl.Size = UDim2.new(1, -24, 1, 0)
@@ -41585,6 +41585,17 @@ do
             local function show(v) return v == nil and "?" or tostring(v) end
             local function summary(c, now)
                 local last = c.last or {}
+                local function dist(v) return type(v)=="number" and string.format("%.2fst",v) or "?" end
+                local motionClass = "unknown"
+                if (c.positionSamples or 0)>=2 then
+                    motionClass = ((c.maxDisplacement or 0)>=0.25 or (c.path or 0)>=0.50) and "sampled-moving" or "sampled-still"
+                end
+                local motionLine = string.format(
+                    "\n  player: %s firstStep=%s graceAtStep=%s firstLargeDelta=%s maxDisplacement=%s sampledPath=%s posSamples=%d missingPos=%d" ..
+                    "\n  quality: worldSamples=%d maxSampleGap=%s lastSampleAge=%s maxMarkerScan=%s",
+                    motionClass, fmt(c.playerMoved), fmt(c.firstMoveGrace), fmt(c.firstLargeDelta),
+                    dist(c.maxDisplacement), dist(c.path), c.positionSamples or 0,c.missingPos or 0,
+                    c.worldSamples or 0,fmt(c.maxSampleGap),fmt(c.finish and last.now and math.max(0,c.finish-last.now) or nil),fmt(c.maxMarkerScan))
                 return string.format(
                     "#%d %s | %s | prev=%s next=%s | gap=%s (%s) | goneEvent=%s worldReady=%s bodyReady=%s\n" ..
                     "  grace: initial=%s peak=%s firstPositive=%s zeroAfterPositive=%s expiryMissing=%s atLastWorld=%s atJoin=%s\n" ..
@@ -41598,13 +41609,13 @@ do
                     fmt(c.firstAlert), fmt(c.firstAlertGrace), fmt(c.firstEnable), fmt(c.firstClose), fmt(c.firstMoving), fmt(c.firstMotion),
                     show(last.alerts), last.nearest and string.format("%.1fst", last.nearest) or "?",
                     fmt(c.finish and last.now and math.max(0,c.finish-last.now) or nil), show(last.complete),
-                    fmt(c.move), fmt(c.heal), show(last.context))
+                    fmt(c.move), fmt(c.heal), show(last.context)) .. motionLine
             end
             function trace.finish(c, now, result)
                 if not c or c.finish then return end
                 c.finish, c.result = now, result
                 trace.rows[#trace.rows+1] = c
-                if #trace.rows > 12 then table.remove(trace.rows,1) end
+                if #trace.rows > 36 then table.remove(trace.rows,1) end
                 trace.active = nil
             end
             function trace.sample(x)
@@ -41632,6 +41643,35 @@ do
                 end
                 local c=trace.active
                 local t=at(c,x.now)
+                c.worldSamples=(c.worldSamples or 0)+1
+                if c.last and c.last.now then
+                    local gap=x.now-c.last.now
+                    if gap>=0 then c.maxSampleGap=math.max(c.maxSampleGap or 0,gap) end
+                end
+                if type(x.markerScanTime)=="number" then c.maxMarkerScan=math.max(c.maxMarkerScan or 0,x.markerScanTime) end
+                -- A bounded set of scalar observations. No coordinates or input injection.
+                -- Movement and large deltas are observations, not proof of a tile or a teleport.
+                if x.pos then
+                    c.positionSamples=(c.positionSamples or 0)+1
+                    if c.initialPos==nil then c.initialPos=x.pos end
+                    local fromInitial=(x.pos-c.initialPos).Magnitude
+                    c.maxDisplacement=math.max(c.maxDisplacement or 0,fromInitial)
+                    if c.previousPos and c.previousPosAt then
+                        local delta=(x.pos-c.previousPos).Magnitude
+                        local dt=x.now-c.previousPosAt
+                        if dt>0 and dt<=0.35 then
+                            if delta>=0.05 then c.path=(c.path or 0)+delta end
+                            if delta>=0.25 and c.playerMoved==nil then c.playerMoved=t;c.firstMoveGrace=x.grace end
+                            if delta>=8 then mark(c,"firstLargeDelta",t) end
+                        end
+                    end
+                    -- Detect slow accumulating motion even when individual samples are small.
+                    if fromInitial>=0.25 and c.playerMoved==nil then c.playerMoved=t;c.firstMoveGrace=x.grace end
+                    c.previousPos,c.previousPosAt=x.pos,x.now
+                else
+                    c.missingPos=(c.missingPos or 0)+1
+                    c.previousPos,c.previousPosAt=nil,nil
+                end
                 if x.goneAt and x.goneAt>0 and x.goneAt>=c.start-0.50 and x.goneAt<=x.now then
                     if c.prev ~= "initial" then mark(c,"gone",x.goneAt-c.start) end
                 end
@@ -41658,7 +41698,10 @@ do
                     "All times relative to observed prior battle loss; initial cycle has no prior battle.",
                     "Unknown=?; first alert is first observation, not creation time. Enabled is not proof of screen visibility or encounter identity.",
                     "Only local streamed route markers within 45 studs; close=8 studs; motion is observed Moving-part position change, not proof of grass animation.",
-                    "Grace is read from replicated server expiry without clamping; missing is unknown, not zero. EnragedOrAlert can include Survival ambushes."}
+                    "Grace is read from replicated server expiry; missing is unknown, not zero. EnragedOrAlert can include Survival ambushes.",
+                    "Player movement: sampled displacement only; large delta >=8 studs in <=0.35s is not proof of teleport. Path sums consecutive sampled deltas; gaps and missing samples can hide motion.",
+                    "Position and marker events are not tile membership or matched encounter identity. No separate enraged countdown inferred. Test it using the visible countdown in a recording.",
+                    "Sample time is local; maxSampleGap and maxMarkerScan show observation uncertainty. Still/moving labels describe sampled positions only."}
                 for _,c in ipairs(trace.rows) do out[#out+1]=summary(c,now) end
                 if trace.active then out[#out+1]=summary(trace.active,now) end
                 if #trace.rows==0 and trace.active==nil then out[#out+1]="No world interval captured yet." end
@@ -41816,13 +41859,15 @@ do
             x.healing=HealBot.isHealingNow==true or HealBot.isWarpHealingNow==true
             x.mode=trace.active and trace.active.route==x.route and trace.active.mode or Diag.getActiveModesText()
             x.context=tostring(SurvivalBot.smartPhase or "Off").."/"..tostring(CatchBot.noWalkLast or "-")
+            local scanStart=os.clock()
             x.alerts,x.nearest,x.moving,x.partMotion,x.complete,x.enabledTransition=sampleMarkers(mapModel,x.pos,now)
+            x.markerScanTime=math.max(0,os.clock()-scanStart)
             trace.sample(x)
         end
         function Diag.encounterTraceStatus()
             if errorText then return "Trace paused after error; turn off/on to retry." end
             if not trace then return "Off — enable to start a new timing trace." end
-            return string.format("%s | %d intervals saved (last 12 retained) | %s",
+            return string.format("%s | %d intervals saved (last 36 retained) | %s",
                 enabled and "Recording" or "Stopped",#trace.rows,trace.active and "observing overworld" or "waiting for world")
         end
         function Diag.encounterTraceDump()
