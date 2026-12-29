@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-encounter-audit"
+	local HUB_VERSION = "v10.7.3-post-grace-retry-test"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -19768,7 +19768,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		CatchBot.syncHuntMasterFromToggles("AutoOverworldHunt")
 		CatchBot.syncUiState()
 	end)
-	createToggleRow(huntCard, "catch", "Grass Hybrid Entry (Test)", "Enter the selected tile once; near: short walk, far: clear low drop. Park during countdown; bounded fallback when dry.", "GrassNoWalkTest")
+	createToggleRow(huntCard, "catch", "Grass Hybrid Entry (Test)", "Enter tile once; near: short walk, far: low drop. Park through grace; one bounded early local retry after confirmed expiry.", "GrassNoWalkTest")
 	createToggleRow(huntCard, "catch", "Roam No Walk (Test)", "One existing approach, then wait instead of zigzagging. Includes verified Enraged in Smart Survival; no new encounter API.", "RoamNoWalkTest")
 	createToggleRow(huntCard, "catch", "Shiny Roamers Only", "Ignore non-shiny roamers; keep farming grass when enabled", "OverworldShinyOnly", function()
 		CatchBot.syncUiState()
@@ -41795,8 +41795,8 @@ do
                 "MoveDelta is sampled across the existing approach, not proof of contact. H/Y are horizontal and absolute vertical separation to the chosen live marker.",
                 "ZeroH/ZeroY are from the first observed grace zero while the chosen marker was available. Timer is global replicated expiry, not a verified marker-specific countdown."}
             for _,r in ipairs(trialRows) do
-                lines[#lines+1]=string.format("#%d %s %s | moveDelta=%s st | arrivedH=%s st arrivedY=%s st | zeroH=%s st zeroY=%s st markerPositionAtZero=%s | elapsed=%ss",
-                    r.id,r.mode,r.result,num(r.move),num(r.arrivalH),num(r.arrivalY),num(r.zeroH),num(r.zeroY),r.zeroPositionAvailable==nil and "?" or tostring(r.zeroPositionAvailable),num(r.elapsed))
+                lines[#lines+1]=string.format("#%d %s %s | moveDelta=%s st | arrivedH=%s st arrivedY=%s st | zeroH=%s st zeroY=%s st markerPositionAtZero=%s | elapsed=%ss | earlyRetry=%s",
+                    r.id,r.mode,r.result,num(r.move),num(r.arrivalH),num(r.arrivalY),num(r.zeroH),num(r.zeroY),r.zeroPositionAvailable==nil and "?" or tostring(r.zeroPositionAvailable),num(r.elapsed),tostring(r.earlyRetry==true))
             end
             return table.concat(lines,"\n")
         end
@@ -52817,6 +52817,10 @@ Diag.stateSnapshotProvider = function()
 			return string.format("HybridEntryTest: entry=%d attempts=%d joined=%d walk=%d contact=%d direct=%d drop=%d park=%d seeds=%d failed=%d cancelled=%d | last=%s",
 				st.entries or 0,st.attempts or 0,st.joined or 0,st.walks or 0,st.contacts or 0,st.direct or 0,st.drops or 0,st.park or 0,st.seeds or 0,st.failed or 0,st.cancelled or 0,tostring(st.last or "Idle"))
 		end)(),
+		(function()
+			local st=CatchBot.hybridStats or {}
+			return string.format("PostGraceRetry: scheduled=%d attempted=%d joined=%d | last=%s", st.postGraceScheduled or 0,st.postGraceAttempts or 0,st.postGraceJoined or 0,tostring(st.postGraceLast or "-"))
+		end)(),
 		string.format("Loops: Defeat=%s(waitCd=%s,allAreas=%s) Boss=%s Catch=%s(Grass=%s,Roam=%s,Apex=%s,Hop=%s) Chest=%s SurvJoin=%s SurvLock=%s DeclRev=%s AdvRoute=%s Merch=%s", tostring(isAutoDefeatActive()), tostring(defeatWaitingCooldown), tostring(LocalPlayer:GetAttribute("AutoDefeatAllAreas") == true), tostring(Diag.isAutoFightBosses()), tostring(isAutoCatchActive()), tostring(isAutoFarmGrass()), tostring(isAutoOverworldHunt()), tostring(isAutoFightApex()), tostring(LocalPlayer:GetAttribute("AutoHopRoutes") == true), tostring(isAutoCollectChests()), tostring(LocalPlayer:GetAttribute("SurvivalAutoJoin") == true), tostring(LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false), tostring(LocalPlayer:GetAttribute("SurvivalAutoDeclineRevive") == true), tostring(LocalPlayer:GetAttribute("SurvivalAdvanceRouteOnEnd") == true), tostring(LocalPlayer:GetAttribute("MerchantAutoBuy") == true)),
 		string.format("Party: %s | Heal=%s(scope=%s,busy=%s) | ReadyNPCs=%d | ReadyChests=%d(route=%d)", hpTxt, tostring(isAutoHealEnabled()), tostring(HealBot.getScope()), tostring(HealBot.isHealingNow), readyNpcs, readyChests, liveReadyChests),
 		string.format("Prio: %s | Winner=%s | BossReady=%s ApexReady=%s StoryWork=%s ChestWork=%s", prioCsv, prioWin, tostring(bossReadySnap), tostring(apexReadySnap), tostring(StoryBot.hasActiveWork == true), tostring(ChestBot.hasReadyWork == true)),
@@ -54785,7 +54789,9 @@ Diag.runProtected("Boot:WorldRunners", function()
 	end
 	function CatchBot.hybridGrassStats()
 		if not CatchBot.hybridStats then
-			CatchBot.hybridStats={attempts=0,joined=0,walks=0,direct=0,drops=0,park=0,seeds=0,failed=0,cancelled=0,entries=0,contacts=0,last="Idle",retry=setmetatable({},{__mode="k"})}
+			CatchBot.hybridStats={attempts=0,joined=0,walks=0,direct=0,drops=0,park=0,seeds=0,failed=0,cancelled=0,entries=0,contacts=0,last="Idle",retry=setmetatable({},{__mode="k"}),
+				postGracePending=setmetatable({},{__mode="k"}),postGraceUsed=setmetatable({},{__mode="k"}),
+				postGraceScheduled=0,postGraceAttempts=0,postGraceJoined=0,postGraceLast="-"}
 		end
 		return CatchBot.hybridStats
 	end
@@ -54830,6 +54836,8 @@ Diag.runProtected("Boot:WorldRunners", function()
 			st.entryDone,st.entryRetryAt=false,0
 			st.idleSince=nil
 			st.nextSeed=0
+			-- Never carry an armed early retry into another route/patch/heal context.
+			st.postGracePending=setmetatable({},{__mode="k"})
 		end
 		if entryKey~=nil and not st.entryDone and now>=(st.entryRetryAt or 0) then
 			st.entryRetryAt=now+2
@@ -54869,7 +54877,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 				end
 			end
 		end
-		local chosen,dest,startPos,bestDist,bestPref
+		local chosen,dest,startPos,bestDist,bestPref,bestEarly
 		local sawLive=false
 		for _,spot in ipairs(spots) do
 			local marker,live=spot.alertGui,spot.inst or spot.part
@@ -54878,14 +54886,34 @@ Diag.runProtected("Boot:WorldRunners", function()
 				and (mapModel==nil or spot.inMap)
 				and (allowedPatches==nil or allowedPatches[spot.patchId]==true) then
 				sawLive=true
-				if (st.retry[marker] or 0)<=now then
-					local pos=SafetyNav.getLiveSpotPosition(spot)
+				local normalReady=(st.retry[marker] or 0)<=now
+				local earlyReady=false
+				local pos
+				local pending=st.postGracePending[marker]
+				if pending then
+					if normalReady or now>=pending.fallbackAt then
+						st.postGracePending[marker]=nil
+					else
+						-- Cancel rather than assume expiry if grace restarts or disappears.
+						local grace=CatchBot.hybridGrassGrace()
+						pos=SafetyNav.getLiveSpotPosition(spot)
+						if grace==nil or grace>0.05 or not pos or flat(pos,pending.pos)>0.75
+							or flat(hrp.Position,pos)>3 or math.abs(hrp.Position.Y-pos.Y)>3 then
+							st.postGracePending[marker]=nil
+							st.postGraceLast="Fallback: timer or marker changed"
+						elseif now>=pending.readyAt then
+							earlyReady=true
+						end
+					end
+				end
+				if normalReady or earlyReady then
+					pos=pos or SafetyNav.getLiveSpotPosition(spot)
 					if pos then
 						local distance=flat(hrp.Position,pos)
 						local pref=preferredPatchId~=nil and spot.patchId==preferredPatchId
 						if not chosen or (pref and not bestPref) or (pref==bestPref and distance<bestDist) then
 							local checked=safeDest(pos)
-							if checked then chosen,dest,startPos,bestDist,bestPref=spot,checked,pos,distance,pref end
+							if checked then chosen,dest,startPos,bestDist,bestPref,bestEarly=spot,checked,pos,distance,pref,earlyReady end
 						end
 					end
 				end
@@ -54952,12 +54980,22 @@ Diag.runProtected("Boot:WorldRunners", function()
 			return approachAllowed() and owned() and not hrp.Anchored and markerLive()
 		end
 		if not valid() then return end
+		if bestEarly then
+			-- Recheck before consuming the one early retry; the normal safety and
+			-- movement path below remains the only way to approach the marker.
+			local grace=CatchBot.hybridGrassGrace()
+			if grace==nil or grace>0.05 then st.postGracePending[marker]=nil;return end
+			st.postGracePending[marker]=nil
+			st.postGraceAttempts=st.postGraceAttempts+1
+			st.postGraceLast="Attempting"
+			Diag.log("INFO","PostGraceRetry","Rescanned stable nearby marker; using ordinary approach")
+		end
 		st.attempts=st.attempts+1
 		local trial,started=st.attempts,os.clock()
 		local initialGrace=CatchBot.hybridGrassGrace()
 		local audit
 		if LocalPlayer:GetAttribute("GraceEncounterDiagnostics")==true and type(Diag.noteEncounterTrial)=="function" then
-			audit={id=trial,before=hrp.Position}
+			audit={id=trial,before=hrp.Position,earlyRetry=bestEarly==true}
 		end
 		local mode="Park"
 		local dy=math.abs(dest.Y-hrp.Position.Y)
@@ -54998,6 +55036,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 				st.failed=st.failed+1
 				st.retry[marker]=os.clock()+4
 				st.last="ApproachFailed"
+				if bestEarly then st.postGraceLast="ApproachFailed" end
 				return
 			end
 			if mode=="Drop" then st.drops=st.drops+1 else st.direct=st.direct+1 end
@@ -55057,8 +55096,34 @@ Diag.runProtected("Boot:WorldRunners", function()
 		if finish=="BattleJoined" then
 			st.joined=st.joined+1
 			st.retry[marker]=os.clock()+1.5
-		elseif finish=="Cancelled" then st.cancelled=st.cancelled+1
-		else st.failed=st.failed+1;st.retry[marker]=os.clock()+4 end
+			st.postGraceUsed[marker]=nil
+			st.postGracePending[marker]=nil
+			if bestEarly then st.postGraceJoined=st.postGraceJoined+1;st.postGraceLast="BattleJoined" end
+		elseif finish=="Cancelled" then
+			st.cancelled=st.cancelled+1
+			if bestEarly then st.postGraceLast="Cancelled" end
+		else
+			st.failed=st.failed+1
+			local endedAt=os.clock()
+			st.retry[marker]=endedAt+4
+			if bestEarly then st.postGraceLast=finish end
+			-- Keep the normal retry deadline as fallback. Permit just one earlier
+			-- ordinary approach when expiry was actually observed and the same
+			-- live marker stayed close. A missing timer is never treated as zero.
+			if finish=="GraceEndedNoBattle" and positive~=nil and zero~=nil and not lost
+				and markerDrift<=0.75 and not st.postGraceUsed[marker] and valid() then
+				local remaining=CatchBot.hybridGrassGrace()
+				local pos=SafetyNav.getLiveSpotPosition(chosen)
+				if remaining~=nil and remaining<=0.05 and pos and flat(hrp.Position,pos)<=3
+					and math.abs(hrp.Position.Y-pos.Y)<=3 then
+					st.postGraceUsed[marker]=true
+					st.postGracePending[marker]={readyAt=endedAt+0.25,fallbackAt=endedAt+4,pos=pos}
+					st.postGraceScheduled=st.postGraceScheduled+1
+					st.postGraceLast="Scheduled"
+					Diag.log("INFO","PostGraceRetry",string.format("#%d one local retry eligible in 0.25s (normal cooldown retained as fallback)",trial))
+				end
+			end
+		end
 		Diag.log("INFO","HybridGrass",string.format("#%d %s %s | total=%ss | positiveAt=%s | zeroAt=%s | playerDrift=%s | markerDrift=%s | lostAt=%s",
 			trial,mode,finish,fmt(os.clock()-started),fmt(positive),fmt(zero),fmt(drift),fmt(markerDrift),fmt(lost)))
 		if audit then
