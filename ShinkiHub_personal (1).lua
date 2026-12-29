@@ -29,6 +29,7 @@ initAttr("SkipBattleAnims", true)
 initAttr("SkipBattleArena3D", false)
 initAttr("SkipBattleHud", false)
 initAttr("SmartRoutineHud", false)
+initAttr("DeferRoutineHudMount", false)
 initAttr("FastGrassApproach", false)
 initAttr("SkipRunAnim", true)
 initAttr("AutoReadyBossVs", true)
@@ -301,6 +302,7 @@ pcall(function()
 			SkipBattleArena3D = "boolean",
 			SkipBattleHud = "boolean",
 			SmartRoutineHud = "boolean",
+			DeferRoutineHudMount = "boolean",
 			FastGrassApproach = "boolean",
 			SkipRunAnim = "boolean",
 			AutoReadyBossVs = "boolean",
@@ -576,6 +578,7 @@ do
 		SkipBattleArena3D = "boolean",
 		SkipBattleHud = "boolean",
 		SmartRoutineHud = "boolean",
+			DeferRoutineHudMount = "boolean",
 		FastGrassApproach = "boolean",
 		SkipRunAnim = "boolean",
 		AutoReadyBossVs = "boolean",
@@ -1185,7 +1188,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.1"
+	local HUB_VERSION = "v10.7.2"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -4542,7 +4545,11 @@ end)
 safeHookMethod(BattleHudScreenMod, "screen", function(orig)
 	return function(scope, ...)
 		if not isFastBattleHud() or typeof(scope) ~= "table" then
-			return orig(scope, ...)
+			local result = table.pack(orig(scope, ...))
+			if type(Diag.registerHeadlessHud) == "function" then
+				for i = 1, result.n do pcall(Diag.registerHeadlessHud, result[i]) end
+			end
+			return table.unpack(result, 1, result.n)
 		end
 		local wrappedScopes = {}
 		local function wrapFastScope(sc)
@@ -4612,7 +4619,7 @@ safeHookMethod(BattleHudScreenMod, "screen", function(orig)
 			end
 		end
 		wrapFastScope(scope)
-		local results = { pcall(orig, scope, ...) }
+		local results = table.pack(pcall(orig, scope, ...))
 		for sc, saved in wrappedScopes do
 			pcall(rawset, sc, "Spring", saved.springRaw)
 			pcall(rawset, sc, "Tween", saved.tweenRaw)
@@ -4622,7 +4629,10 @@ safeHookMethod(BattleHudScreenMod, "screen", function(orig)
 		if not results[1] then
 			error(results[2], 0)
 		end
-		return table.unpack(results, 2)
+		if type(Diag.registerHeadlessHud) == "function" then
+			for i = 2, results.n do pcall(Diag.registerHeadlessHud, results[i]) end
+		end
+		return table.unpack(results, 2, results.n)
 	end
 end)
 
@@ -4683,6 +4693,7 @@ end
 -- ordinary active battle. This does not depend on the constructor being hookable.
 do
 	local heldGui, heldConn, wasEnabled = nil, nil, false
+	local registeredGui, registeredSession, renderSeenSession = nil, nil, nil
 	local cameraSnapshot, cameraHold, cameraReleasePending = nil, nil, nil
 	local hideSession, endingSession, endingAt = nil, nil, 0
 	local childConn
@@ -4739,6 +4750,9 @@ do
 	local function refreshGui(session, hide)
 		if not hide then releaseGui(); return end
 		local g = PlayerGui:FindFirstChild("BattleHudScreen")
+		if registeredSession == session and registeredGui and registeredGui.Parent == PlayerGui then
+			g = registeredGui
+		end
 		if g == nil or not g:IsA("ScreenGui") then releaseGui(); return end
 		if heldGui ~= g then
 			releaseGui()
@@ -4757,6 +4771,15 @@ do
 		end
 		if g.Enabled then wasEnabled = true; g.Enabled = false end
 	end
+	-- Only accept ScreenGui objects returned by the known BattleHudScreen
+	-- constructor; never disable unrelated menus, popups, or Survival screens.
+	function Diag.registerHeadlessHud(g)
+		if stopped or typeof(g) ~= "Instance" or not g:IsA("ScreenGui") then return end
+		local sess = ClientBattleSession.current()
+		if sess == nil then return end
+		registeredGui, registeredSession = g, sess
+		if g.Parent == PlayerGui and shouldHide(sess) then refreshGui(sess, true) end
+	end
 	function Diag.releaseHeadlessHud()
 		hideSession = nil
 		releaseGui()
@@ -4764,9 +4787,11 @@ do
 	end
 	function Diag.refreshHeadlessHud()
 		local session = ClientBattleSession.current()
+		if registeredSession ~= session then registeredGui, registeredSession = nil, nil end
 		local hide = shouldHide(session)
 		hideSession = hide and session or nil
 		refreshGui(session, hide)
+		if type(Diag.checkDeferredRoutineHud) == "function" then Diag.checkDeferredRoutineHud(session, hide) end
 	end
 	-- Older runs may have installed persistent constructor hooks. Release any old
 	-- guard before starting our own independent GUI & camera guard.
@@ -4781,7 +4806,7 @@ do
 	hubLive.stopHeadlessGuard = stopGuard
 	Diag.stopHeadlessGuard = stopGuard
 	childConn = PlayerGui.ChildAdded:Connect(function(child)
-		if child.Name == "BattleHudScreen" and isAliveRun() then pcall(Diag.refreshHeadlessHud) end
+		if (child.Name == "BattleHudScreen" or child == registeredGui) and isAliveRun() then pcall(Diag.refreshHeadlessHud) end
 	end)
 	-- Preserve a recent verified overworld viewpoint during full headless. Unlike
 	-- arena startup hooks, this also handles a camera takeover after JoinIntro.
@@ -4827,6 +4852,13 @@ do
 	pcall(function()
 		RunService:BindToRenderStep(renderKey, Enum.RenderPriority.Camera.Value+1, function()
 			if stopped or not isAliveRun() then return end
+			-- Suppress the first rendered frame after a battle/session change.
+			-- Avoid running the full classifier on every render frame.
+			local session = ClientBattleSession.current()
+			if renderSeenSession ~= session then
+				renderSeenSession = session
+				pcall(Diag.refreshHeadlessHud)
+			end
 			local ok = pcall(cameraTick)
 			if not ok then pcall(releaseCamera, ClientBattleSession.current()) end
 		end)
@@ -4841,25 +4873,94 @@ do
 	end)
 end
 
--- Keep legacy lazy-mount recovery for an already-deferred binding (e.g. reload).
--- New battles always mount their normal HUD; the exact ScreenGui is hidden instead.
-Diag.ensureBattleHudMounted = function()
-	if type(Diag.releaseHeadlessHud) == "function" then pcall(Diag.releaseHeadlessHud) end
-	local okCur, curP = pcall(Presenter.current)
-	if not okCur or curP == nil or curP.Hud == nil or curP.Hud.Binding == nil then
+-- Optional early mount deferral. The game must expose the existing HudBinding
+-- Start method and complete routine metadata before the Start call; otherwise
+-- the original HUD is built and the visual guard above remains the fallback.
+do
+	local deferred = nil
+	local function eligible(session)
+		if not isAliveRun() or session == nil or LocalPlayer:GetAttribute("DeferRoutineHudMount") ~= true
+			or LocalPlayer:GetAttribute("SkipBattleHud") ~= true or not isSkipBattleHud()
+			or not isSkipBattleArena3D() or LocalPlayer:GetAttribute("ReturnToCheckpoint") == true
+			or LocalPlayer:GetAttribute("AutoSkipVictoryResults") == false
+			or type(Diag.canSmartSkipHud) ~= "function" then return false end
+		local ok, routine = pcall(Diag.canSmartSkipHud, session, true)
+		return ok and routine == true
+	end
+	local function restore()
+		local rec = deferred
+		if not rec or rec.restoring then return false end
+		if ClientBattleSession.current() ~= rec.session then deferred = nil; return false end
+		rec.restoring = true
+		local ok, err = pcall(rec.start, rec.binding, table.unpack(rec.args, 1, rec.args.n))
+		if ok then
+			deferred = nil
+			rec.binding._hudDeferred, rec.binding._hudMounted = false, true
+			revealBattleHudChrome(rec.presenter)
+			local mc = rec.presenter and rec.presenter.Hud and rec.presenter.Hud.MenuController
+			if mc and mc._lastScreen ~= nil and type(rec.binding.ShowMenu) == "function" then
+				pcall(rec.binding.ShowMenu, rec.binding, mc._lastScreen)
+			end
+			Diag.log("INFO", "Headless", "Restored deferred routine HUD")
+			return true
+		end
+		rec.restoring = false
+		rec.retryAt = os.clock() + 1
+		Diag.log("WARN", "Headless", "Deferred HUD restore failed: " .. string.sub(tostring(err),1,160))
 		return false
 	end
+	Diag.restoreDeferredRoutineHud = restore
+	function Diag.checkDeferredRoutineHud(session, hide)
+		if not deferred then return end
+		if deferred.session ~= session then deferred = nil; return end
+		if not hide or not eligible(session) then
+			if os.clock() >= (deferred.retryAt or 0) then restore() end
+		end
+	end
+	-- Use the active run's function from the wrapper so a retained hook after a
+	-- reload cannot defer HUDs into an unloaded run.
+	hubLive.routineHudStart = function(original, binding, presenter, ...)
+		local session = presenter and presenter.Session
+		if deferred and deferred.session == session and deferred.binding == binding then return end
+		if session ~= nil and session == ClientBattleSession.current() and eligible(session) then
+			local args = table.pack(...)
+			deferred = {session=session, binding=binding, presenter=presenter, start=original, args=args}
+			binding._hudDeferred, binding._hudMounted = true, false
+			Diag.log("INFO", "Headless", "Deferred confirmed routine HUD startup")
+			return
+		end
+		return original(binding, ...)
+	end
+	safeHookMethod(HudBindingMod, "new", function(origNew)
+		return function(presenter, ...)
+			local inst = origNew(presenter, ...)
+			overrideInstMethod(inst, "Start", function(origStart)
+				return function(self, ...)
+					if hubLive ~= nil and type(hubLive.routineHudStart) == "function" then
+						return hubLive.routineHudStart(origStart, self, presenter, ...)
+					end
+					return origStart(self, ...)
+				end
+			end)
+			return inst
+		end
+	end)
+end
+
+Diag.ensureBattleHudMounted = function()
+	if type(Diag.releaseHeadlessHud) == "function" then pcall(Diag.releaseHeadlessHud) end
+	if type(Diag.restoreDeferredRoutineHud) == "function" and Diag.restoreDeferredRoutineHud() then return true end
+	local okCur, curP = pcall(Presenter.current)
+	if not okCur or curP == nil or curP.Hud == nil or curP.Hud.Binding == nil then return false end
 	local b = curP.Hud.Binding
+	-- Legacy deferred controller from an older execution, if any.
 	if b._hudDeferred == true and not b._hudMounted and type(b._origHudStart) == "function" then
 		local okM = pcall(b._origHudStart, b)
 		if okM then
-			b._hudDeferred = false
-			b._hudMounted = true
+			b._hudDeferred, b._hudMounted = false, true
 			revealBattleHudChrome(curP)
 			local mc = curP.Hud.MenuController
-			if mc ~= nil and mc._lastScreen ~= nil and type(b.ShowMenu) == "function" then
-				pcall(b.ShowMenu, b, mc._lastScreen)
-			end
+			if mc and mc._lastScreen ~= nil and type(b.ShowMenu) == "function" then pcall(b.ShowMenu, b, mc._lastScreen) end
 			return true
 		end
 	end
@@ -11552,7 +11653,7 @@ do
 		"SavedLoop_AutoDefeat", "SavedLoop_AutoCatch", "SavedLoop_AutoFarmGrass",
 		"SavedLoop_AutoOverworldHunt", "SavedLoop_AutoFightApex", "SavedLoop_AutoFightBosses", "SavedLoop_AutoCollectChests", "SavedLoop_AutoStoryline", "SavedLoop_CraftMaterialFarm",
 		"__AutoDefeatSelectedJson",
-		"SkipCutscenes", "SkipScreenAnims", "SkipOpening", "SkipSwitches", "SkipBattleAnims", "SkipBattleArena3D", "SkipBattleHud", "SmartRoutineHud", "FastGrassApproach", "SkipRunAnim", "AutoReadyBossVs", "BattleFastSpeed",
+		"SkipCutscenes", "SkipScreenAnims", "SkipOpening", "SkipSwitches", "SkipBattleAnims", "SkipBattleArena3D", "SkipBattleHud", "SmartRoutineHud", "DeferRoutineHudMount", "FastGrassApproach", "SkipRunAnim", "AutoReadyBossVs", "BattleFastSpeed",
 		"AutoDefeatLoop", "AutoDefeatAllAreas", "AutoHopRoutes", "AutoHopDwellSec", "AutoSkipVictoryResults", "AutoReportErrors", "PriorityOrder",
 		"AutoHealEnabled", "AutoHealScope", "HealThresholdPct", "HealAfterFaintedCount", "AutoHealTriggerOnAnyLow", "AutoHealMoveUsesMode", "AutoHealUsePotions", "AutoHealUseRevives", "AutoHealReviveInBossApex", "AutoHealCureParalyze", "AutoHealCureBurn", "AutoHealCurePoison", "AutoHealCureSleep", "AutoHealCureFreeze", "AutoHealCurePanic", "AutoHealUseEnergy", "AutoHealEnergyBelowPct", "AutoHealPotionInBattle", "AutoHealTownPad", "AutoHealSurvivalWarpPad", "BattleSwitchMode", "BattleSmartReplacement", "BattleKeepIfSuperEffective", "BattleSwapLowHpPct", "BattleSwapMinHpPct", "BattleSwapCooldownTurns", "BattleMoveMode", "BattleFocusLowHp", "BattleAvoidNotEffective", "BattleSmartHalveLife", "BattleBossStatusOpener", "BattleBossStatusOrder", "BattleBossStatusStep2", "BattleBossStatusStep3", "BattleBossStatusAllFights", "BattleBossAutoLead", "BattleBossRestoreLead", "BattleBossIncludeElites",
 		"AutoStorySkipDialog", "AutoStoryClaim", "AutoDismissQuestRewards", "StorySkipBossAfter2Losses", "AutoStoryAllowGrind",
@@ -11827,6 +11928,7 @@ do
 			SkipBattleArena3D = false,
 			SkipBattleHud = false,
 			SmartRoutineHud = false,
+			DeferRoutineHudMount = false,
 			FastGrassApproach = false,
 			SkipRunAnim = true,
 			AutoReadyBossVs = true,
@@ -12044,6 +12146,7 @@ do
 		SkipBattleArena3D = "boolean",
 		SkipBattleHud = "boolean",
 		SmartRoutineHud = "boolean",
+			DeferRoutineHudMount = "boolean",
 		FastGrassApproach = "boolean",
 		SkipRunAnim = "boolean",
 		AutoReadyBossVs = "boolean",
@@ -15063,7 +15166,10 @@ end)
 createToggleRow(playbackCard, "skip", "Smart Routine HUD", "Experimental: hide the HUD only for confirmed unwanted common wilds; full HUD for valuable or uncertain fights", "SmartRoutineHud", function()
 	if type(Diag.ensureBattleHudMounted) == "function" then pcall(Diag.ensureBattleHudMounted) end
 end)
-createToggleRow(playbackCard, "skip", "Fast Grass Approach", "Hybrid: hop to distant grass markers, walk only nearby, park between encounters (brief wake-up steps if needed)", "FastGrassApproach")
+createToggleRow(playbackCard, "skip", "Defer Routine Battle HUD (Test)", "Experimental: defer HUD startup only for verified unwanted normal grass encounters; requires Skip Battle HUD. Unknown/valuable/special encounters use the original UI.", "DeferRoutineHudMount", function(val)
+	if not val and type(Diag.ensureBattleHudMounted) == "function" then pcall(Diag.ensureBattleHudMounted) end
+end)
+createToggleRow(playbackCard, "skip", "Fast Grass Approach", "Live marker refresh, one stable approach, short near-target steps and parked grace. No unverified direct encounter request.", "FastGrassApproach")
 createToggleRow(playbackCard, "skip", "Run Animation", "Instant escape transition when running", "SkipRunAnim")
 createToggleRow(playbackCard, "skip", "XP / Level-Up & Results", "Auto-clicks +XP 'Click to advance' & skips Results without dropping XP cues", "AutoSkipVictoryResults")
 
@@ -19637,7 +19743,8 @@ Diag.runProtected("Boot:CatchBot", function()
 
 	function CatchBot.setStatus(msg)
 		if catchStatusLabel.Parent ~= nil then
-			catchStatusLabel.Text = "Status: " .. msg
+			local text = "Status: " .. msg
+			if catchStatusLabel.Text ~= text then catchStatusLabel.Text = text end
 		end
 	end
 
@@ -38259,15 +38366,22 @@ local function isCurrentApexBattle(window, view, session)
 end
 
 -- V10.7: Conservative smart HUD classification. This never submits or alters battle actions.
-function Diag.canSmartSkipHud(session)
+function Diag.canSmartSkipHud(session, allowSurvival)
 	if session == nil or not isAutoFarmGrass() or not isAnyCatchBotActive() then return false end
 	if CatchBot.manualPauseActive or Diag.isHubPaused() or session.IsBoss == true then return false end
 	if isAutoStorylineActive() or isAutoDefeatActive() or isAutoOverworldHunt()
 		or isAutoFightApex() or isAutoCollectChests() or Diag.bossBusy
 		or Diag.materialFarmBusy or Diag.isAutoFightBosses() then return false end
 	if HealBot.isHealingNow or HealBot.isWarpHealingNow then return false end
-	-- Survival needs its original battle UI for special waves and healing recovery.
-	if type(HealBot.isInActiveSurvivalRun) ~= "function" or HealBot.isInActiveSurvivalRun() then return false end
+	-- The standard smart routine option keeps Survival visible. The opt-in
+	-- startup experiment may classify only ordinary grass encounters during
+	-- Survival, and only if its phase/metadata positively match.
+	if type(HealBot.isInActiveSurvivalRun) ~= "function" then return false end
+	local inSurvival = HealBot.isInActiveSurvivalRun()
+	if inSurvival then
+		if not allowSurvival or LocalPlayer:GetAttribute("ReturnToCheckpoint") == true then return false end
+		if type(SurvivalBot.smartActive) == "function" and SurvivalBot.smartActive() and SurvivalBot.smartPhase ~= "Grass" then return false end
+	end
 	if LocalPlayer:GetAttribute("CatchHiddenPassive") == true
 		or LocalPlayer:GetAttribute("CatchPauseHiddenPassive") == true
 		or LocalPlayer:GetAttribute("CatchUnownedPedia") == true
@@ -38279,8 +38393,9 @@ function Diag.canSmartSkipHud(session)
 	local view = session:LatestView()
 	local window = session.Choices and session.Choices:Get()
 	if not view or not window or not view.Seats or not view.Seats[session.Seat] then return false end
+	if view.Outcome ~= nil and view.Outcome ~= "" then return false end
 	if not isSessionWildBattle(session, view) or isCurrentApexBattle(window, view, session) then return false end
-	if CatchBot.isUncatchableBattle(window, view, session, false) then return false end
+	if CatchBot.isUncatchableBattle(window, view, session, inSurvival) then return false end
 	if window.Stop ~= "choices" and window.Stop ~= "selection" and window.Stop ~= "Selection"
 		and window.Stop ~= nil and window.Stop ~= "" then return false end
 	-- A capture offer is positive evidence of a regular, catchable fight.
@@ -39084,6 +39199,7 @@ end))
 -- Refresh header / re-evaluate held wild battle windows when config changes
 local attrWatchKeys = {
 	"SmartRoutineHud",
+	"DeferRoutineHudMount",
 	"SurvivalSmartHunt",
 	"SurvivalSmartRoute1",
 	"SurvivalSmartRoute2",
@@ -39563,6 +39679,8 @@ local function initSafetyNav()
 	local MOVE_BIND_NAME = "__EleonHubBotMovePump"
 	local activeMoveDir = nil
 	local activeMoveOwner = nil
+	local activeMoveTarget, activeMoveStop, activeMoveValid = nil, nil, nil
+	local activeMoveCheckedAt = 0
 	local pumpErrorCount = 0
 
 	local groundRayParams = RaycastParams.new()
@@ -39575,7 +39693,26 @@ local function initSafetyNav()
 	local spotsCache = { builtAt = 0, data = nil, map = nil, filterVer = -1, hasFilter = false, pref = nil }
 	local anchorCache = { builtAt = 0, part = nil, map = nil, filterVer = -1, hasFilter = false, pref = nil }
 	local patchFilterVersion = 0
-	local trackedPatches = {} -- [patch] = { parts, partsAt, spotsMap, cAdd, cRem }
+	local trackedPatches = {} -- [patch] = { parts, partsAt, spotsMap, cAdd, cRem, alerts }
+	local terrainAlerts, markerConns = {}, {}
+	local function invalidateSpots()
+		spotsCache.data = nil
+		spotsCache.builtAt = -math.huge
+	end
+	local function forgetAlert(alerts, inst)
+		local rec = alerts[inst]
+		if rec == nil then return end
+		for _, conn in ipairs(rec) do pcall(function() conn:Disconnect() end) end
+		alerts[inst] = nil
+	end
+	local function watchAlert(alerts, inst)
+		if not inst:IsA("BillboardGui") or inst.Name ~= "ShakingGrass" or alerts[inst] ~= nil then return end
+		alerts[inst] = {
+			inst:GetPropertyChangedSignal("Enabled"):Connect(invalidateSpots),
+			inst:GetPropertyChangedSignal("Adornee"):Connect(invalidateSpots),
+		}
+		invalidateSpots()
+	end
 
 	local function disconnectPatchRecord(patch, rec)
 		if rec == nil then
@@ -39583,7 +39720,9 @@ local function initSafetyNav()
 		end
 		if rec.cAdd ~= nil then pcall(function() rec.cAdd:Disconnect() end) end
 		if rec.cRem ~= nil then pcall(function() rec.cRem:Disconnect() end) end
+		for inst in pairs(rec.alerts or {}) do forgetAlert(rec.alerts, inst) end
 		trackedPatches[patch] = nil
+		invalidateSpots()
 	end
 
 	local function trackSpotDescendant(spotsMap, inst)
@@ -39598,29 +39737,51 @@ local function initSafetyNav()
 		if rec ~= nil then
 			return rec
 		end
-		local spotsMap = {}
+		local spotsMap, alerts = {}, {}
 		for _, desc in patch:GetDescendants() do
 			trackSpotDescendant(spotsMap, desc)
+			watchAlert(alerts, desc)
 		end
 		rec = {
 			parts = WildEncounterHitboxes.collectParts(patch),
 			partsAt = os.clock(),
 			spotsMap = spotsMap,
+			alerts = alerts,
 			cAdd = nil,
 			cRem = nil,
 		}
 		rec.cAdd = patch.DescendantAdded:Connect(function(desc)
 			trackSpotDescendant(spotsMap, desc)
+			watchAlert(alerts, desc)
+			if spotsMap[desc] then invalidateSpots() end
 		end)
 		rec.cRem = patch.DescendantRemoving:Connect(function(desc)
+			if spotsMap[desc] then invalidateSpots() end
 			spotsMap[desc] = nil
+			forgetAlert(alerts, desc)
 		end)
 		trackedPatches[patch] = rec
 		return rec
 	end
 
+	-- Terrain roaming grass is outside the tracked WildEncounter model.
+	for _, item in ipairs(workspace.Terrain:GetDescendants()) do watchAlert(terrainAlerts, item) end
+	table.insert(markerConns, workspace.Terrain.DescendantAdded:Connect(function(item)
+		watchAlert(terrainAlerts, item)
+		if item:IsA("Attachment") and item.Name == "RoamingGrass" then invalidateSpots() end
+	end))
+	table.insert(markerConns, workspace.Terrain.DescendantRemoving:Connect(function(item)
+		if terrainAlerts[item] or (item:IsA("Attachment") and item.Name == "RoamingGrass") then invalidateSpots() end
+		forgetAlert(terrainAlerts, item)
+	end))
+	table.insert(markerConns, CollectionService:GetInstanceAddedSignal("WildEncounter"):Connect(invalidateSpots))
+	table.insert(markerConns, CollectionService:GetInstanceRemovedSignal("WildEncounter"):Connect(function(patch)
+		disconnectPatchRecord(patch, trackedPatches[patch]); invalidateSpots()
+	end))
+
 	function SafetyNav.invalidateCaches()
 		patchFilterVersion = patchFilterVersion + 1
+		invalidateSpots()
 		dangerCache.builtAt = 0
 		spotsCache.builtAt = 0
 		anchorCache.builtAt = 0
@@ -39660,6 +39821,26 @@ local function initSafetyNav()
 			local char = LocalPlayer.Character
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
 			if hum ~= nil and hum.Health > 0 then
+				if activeMoveTarget ~= nil then
+					local root = char:FindFirstChild("HumanoidRootPart")
+					-- Main loop renews this short ownership lease after checking
+					-- route, healing, marker, and priority state. Never yield or
+					-- run dialog/GUI operations inside the render callback.
+					if root == nil or root.Anchored or os.clock()-activeMoveCheckedAt > 0.30
+						or Diag.isHubPaused() or CatchBot.manualPauseActive or HealBot.isHealingNow or HealBot.isWarpHealingNow then
+						SafetyNav.setMoveDir(nil, activeMoveOwner)
+						return
+					end
+					local d = activeMoveTarget - root.Position
+					local flat = Vector3.new(d.X, 0, d.Z)
+					local remaining = flat.Magnitude - (activeMoveStop or 0.6)
+					if remaining <= 0 or flat.Magnitude < 0.05 then
+						SafetyNav.setMoveDir(nil, activeMoveOwner)
+						return
+					end
+					-- Slow smoothly on approach instead of repeatedly passing through the target.
+					activeMoveDir = flat.Unit * math.clamp(remaining / math.max(2, hum.WalkSpeed * 0.18), 0.12, 1)
+				end
 				hum:Move(activeMoveDir, false)
 			end
 		end)
@@ -39668,6 +39849,7 @@ local function initSafetyNav()
 			if pumpErrorCount >= 3 then
 				activeMoveDir = nil
 				activeMoveOwner = nil
+				activeMoveTarget, activeMoveStop, activeMoveValid = nil, nil, nil
 				pumpErrorCount = 0
 				Diag.log("ERR", "SafetyNavPump", tostring(err))
 				Diag.sendReport("error", "SafetyNav.RenderStep", "RenderStep movement pump error", tostring(err), false)
@@ -39680,6 +39862,7 @@ local function initSafetyNav()
 	function SafetyNav.unbind()
 		activeMoveDir = nil
 		activeMoveOwner = nil
+		activeMoveTarget, activeMoveStop, activeMoveValid = nil, nil, nil
 		pcall(RunService.UnbindFromRenderStep, RunService, MOVE_BIND_NAME)
 		if volumeCache.descAddedConn ~= nil then
 			pcall(function()
@@ -39692,6 +39875,9 @@ local function initSafetyNav()
 		for patch, rec in trackedPatches do
 			disconnectPatchRecord(patch, rec)
 		end
+		for inst in pairs(terrainAlerts) do forgetAlert(terrainAlerts, inst) end
+		for _, conn in ipairs(markerConns) do pcall(function() conn:Disconnect() end) end
+		table.clear(markerConns)
 		SafetyNav.invalidateCaches()
 	end
 
@@ -39703,12 +39889,14 @@ local function initSafetyNav()
 			if flat.Magnitude > 0.05 then
 				activeMoveDir = flat.Unit
 				activeMoveOwner = owner
+				activeMoveTarget, activeMoveStop, activeMoveValid = nil, nil, nil
 				return
 			end
 		end
 		if owner ~= nil and activeMoveOwner ~= nil and activeMoveOwner ~= owner then
 			return
 		end
+		activeMoveTarget, activeMoveStop, activeMoveValid = nil, nil, nil
 		if activeMoveDir ~= nil then
 			activeMoveDir = nil
 			activeMoveOwner = nil
@@ -39720,6 +39908,19 @@ local function initSafetyNav()
 		else
 			activeMoveOwner = nil
 		end
+	end
+
+	function SafetyNav.setGrassMoveTarget(pos, stopRadius, valid)
+		local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if root == nil or (valid and not valid()) then SafetyNav.setMoveDir(nil, "catch"); return end
+		local d = pos - root.Position
+		local flat = Vector3.new(d.X, 0, d.Z)
+		if flat.Magnitude <= stopRadius then SafetyNav.setMoveDir(nil, "catch"); return end
+		-- Don't steal the movement pump from healing, quests or another active owner.
+		if activeMoveOwner ~= nil and activeMoveOwner ~= "catch" then return end
+		activeMoveTarget, activeMoveStop, activeMoveValid = pos, stopRadius, valid
+		activeMoveCheckedAt = os.clock()
+		activeMoveDir, activeMoveOwner = flat.Unit, "catch"
 	end
 
 	function SafetyNav.getMoveOwner()
@@ -40135,7 +40336,7 @@ local function initSafetyNav()
 		return bestCF
 	end
 
-	function SafetyNav.findSafeShakingSpots(playerPos, mapModel, allowedPatchSet, preferredPatchId)
+	function SafetyNav.findSafeShakingSpots(playerPos, mapModel, allowedPatchSet, preferredPatchId, preferLive)
 		local now = os.clock()
 		local hasFilter = (allowedPatchSet ~= nil)
 		if spotsCache.data ~= nil
@@ -40143,7 +40344,8 @@ local function initSafetyNav()
 			and spotsCache.map == mapModel
 			and spotsCache.filterVer == patchFilterVersion
 			and spotsCache.hasFilter == hasFilter
-			and spotsCache.pref == preferredPatchId then
+			and spotsCache.pref == preferredPatchId
+			and spotsCache.preferLive == (preferLive == true) then
 			return spotsCache.data
 		end
 
@@ -40158,7 +40360,13 @@ local function initSafetyNav()
 			local key = string.format("%d_%d_%d", math.round(pos.X), math.round(pos.Y), math.round(pos.Z))
 			local existing = seenPos[key]
 			if existing then
-				if alertGui ~= nil then existing.alertGui = alertGui end
+				-- A live marker carries authoritative patch/instance identity; a
+				-- coincident static seed must not replace that metadata.
+				if alertGui ~= nil then
+					existing.alertGui = alertGui
+					existing.inst, existing.part, existing.kind = instObj, partObj, kind
+					existing.inMap, existing.patchId = inCurMap, patchId
+				end
 				return
 			end
 			local candidate = {
@@ -40229,31 +40437,38 @@ local function initSafetyNav()
 		}
 		local results = {}
 		local volOnlyDanger = if typeof(danger) == "table" then { volumes = danger.volumes or {}, npcs = {} } else danger
-		for _, passCfg in spotPasses do
-			local activeDanger = if passCfg.ignoreNpcBodies then volOnlyDanger else danger
-			for _, cand in candidates do
-				local safe, clearance = SafetyNav.evaluatePointSafety(cand.pos, activeDanger, passCfg.padXZ, passCfg.padY)
-				if safe then
-					local dist = if playerPos ~= nil then (cand.pos - playerPos).Magnitude else 0
-					table.insert(results, {
-						pos = cand.pos,
-						kind = cand.kind,
-						inMap = cand.inMap,
-						patchId = cand.patchId,
-						inst = cand.inst,
-						part = cand.part,
-						alertGui = cand.alertGui,
-						isPreferred = (preferredPatchId ~= nil and cand.patchId == preferredPatchId),
-						dist = dist,
-						clearance = clearance,
-					})
+		local function scanPasses(liveOnly)
+			for _, passCfg in spotPasses do
+				local activeDanger = if passCfg.ignoreNpcBodies then volOnlyDanger else danger
+				for _, cand in candidates do
+					local safe, clearance = false, 0
+					if not liveOnly or (cand.alertGui ~= nil and cand.alertGui.Enabled) then
+						safe, clearance = SafetyNav.evaluatePointSafety(cand.pos, activeDanger, passCfg.padXZ, passCfg.padY)
+					end
+					if safe then
+						local dist = if playerPos ~= nil then (cand.pos - playerPos).Magnitude else 0
+						table.insert(results, {
+							pos = cand.pos,
+							kind = cand.kind,
+							inMap = cand.inMap,
+							patchId = cand.patchId,
+							inst = cand.inst,
+							part = cand.part,
+							alertGui = cand.alertGui,
+							isPreferred = (preferredPatchId ~= nil and cand.patchId == preferredPatchId),
+							dist = dist,
+							clearance = clearance,
+						})
+					end
+				end
+				if #results > 0 then
+					break
 				end
 			end
-			if #results > 0 then
-				break
-			end
-		end
 
+		end
+		if preferLive then scanPasses(true) end
+		if #results == 0 then scanPasses(false) end
 		table.sort(results, function(a, b)
 			if a.inMap ~= b.inMap then
 				return a.inMap
@@ -40275,6 +40490,7 @@ local function initSafetyNav()
 		spotsCache.filterVer = patchFilterVersion
 		spotsCache.hasFilter = hasFilter
 		spotsCache.pref = preferredPatchId
+		spotsCache.preferLive = preferLive == true
 		return results
 	end
 
@@ -40315,13 +40531,13 @@ local function initSafetyNav()
 		return nil
 	end
 
-	function SafetyNav.findSafeGrassAnchor(playerPos, mapModel, allowedPatchSet, preferredPatchId, allowRelaxed)
+	function SafetyNav.findSafeGrassAnchor(playerPos, mapModel, allowedPatchSet, preferredPatchId, allowRelaxed, sticky)
 		local now = os.clock()
 		local hasFilter = (allowedPatchSet ~= nil)
 		local useRelaxed = hasFilter or (allowRelaxed == true)
 		if anchorCache.part ~= nil
 			and anchorCache.part:IsDescendantOf(workspace)
-			and now - anchorCache.builtAt < 1.2
+			and now - anchorCache.builtAt < (if sticky then 5 else 1.2)
 			and anchorCache.map == mapModel
 			and anchorCache.filterVer == patchFilterVersion
 			and anchorCache.hasFilter == hasFilter
@@ -53796,21 +54012,34 @@ Diag.runProtected("Boot:WorldRunners", function()
 	local fastMotion = {}
 	function CatchBot.fastGrassMotion(state, now, distance, dy, grace, blocked, hasMarker)
 		if blocked then state.pulseUntil = nil; return "Park" end
-		if distance > 6 or dy > 4.5 then
-			state.pulseUntil = nil
+		local near = hasMarker and 1.1 or 2.8
+		if grace then
+			state.pulseUntil, state.pulseTarget = nil, nil
+			state.nextPulse = now + 0.45
+			-- Stay still when parked in grace. Preposition once only if far.
+			if distance <= 7 then return "Park" end
+		end
+		if distance > 7 or (distance > near and dy > 7) then
+			state.pulseUntil, state.pulseTarget = nil, nil
 			if now >= (state.nextHop or 0) then
-				state.nextHop = now + 0.65
+				state.nextHop = now + 0.7
 				return "Hop"
 			end
 			return "Park"
 		end
-		local near = hasMarker and 1.4 or 3.2
-		if distance > near then state.pulseUntil = nil; return "Walk" end
-		if grace then state.pulseUntil = nil; state.nextPulse = now + 0.8; return "Park" end
+		if grace then return "Park" end
 		if state.pulseUntil and now < state.pulseUntil then return "Pulse" end
+		if state.pulseUntil then
+			state.pulseUntil, state.pulseTarget, state.contacted = nil, nil, true
+		end
+		if state.contacted then
+			if hasMarker or now < (state.wakeRetryAt or math.huge) then return "Park" end
+			state.contacted = nil
+		end
+		if distance > near then return "Walk" end
 		if now >= (state.nextPulse or 0) then
-			state.pulseUntil = now + 0.20
-			state.nextPulse = now + (hasMarker and 1.3 or 3.0)
+			state.pulseUntil = now + 0.5
+			state.wakeRetryAt = now + 4.5
 			return "Pulse"
 		end
 		return "Park"
@@ -54662,11 +54891,11 @@ Diag.runProtected("Boot:WorldRunners", function()
 						end
 						preferredPatchId = orderedPatches[patchRotateIdx]
 					end
-					local spots = SafetyNav.findSafeShakingSpots(hrp.Position, mapModel, allowedPatches, preferredPatchId)
+					local spots = SafetyNav.findSafeShakingSpots(hrp.Position, mapModel, allowedPatches, preferredPatchId, fastGrass)
 					local activeBadCount = 0
 					local usableSpots = {}
 					for _, s in spots do
-						local sk = string.format("%d_%d_%d", math.round(s.pos.X), math.round(s.pos.Y), math.round(s.pos.Z))
+						local sk = (fastGrass and (s.alertGui or s.inst or s.part)) or string.format("%d_%d_%d", math.round(s.pos.X), math.round(s.pos.Y), math.round(s.pos.Z))
 						local exp = badSpotUntil[sk]
 						if exp ~= nil and exp > now then
 							activeBadCount = activeBadCount + 1
@@ -54677,11 +54906,11 @@ Diag.runProtected("Boot:WorldRunners", function()
 							table.insert(usableSpots, { spot = s, key = sk })
 						end
 					end
-					if #spots >= 2 and #usableSpots == 0 then
+					if not fastGrass and #spots >= 2 and #usableSpots == 0 then
 						table.clear(badSpotUntil)
 						activeBadCount = 0
 						for _, s in spots do
-							local sk = string.format("%d_%d_%d", math.round(s.pos.X), math.round(s.pos.Y), math.round(s.pos.Z))
+							local sk = (fastGrass and (s.alertGui or s.inst or s.part)) or string.format("%d_%d_%d", math.round(s.pos.X), math.round(s.pos.Y), math.round(s.pos.Z))
 							table.insert(usableSpots, { spot = s, key = sk })
 						end
 					end
@@ -54704,13 +54933,18 @@ Diag.runProtected("Boot:WorldRunners", function()
 								rec.activeAlert = alert ~= nil and alert:IsDescendantOf(workspace) and alert.Enabled
 								-- Prefer a positive live ! marker. Fall back to safe seed locations
 								-- only when no encounter has appeared for a sustained interval.
+								local livePos = SafetyNav.getLiveSpotPosition(candidate)
+								rec.liveDistance = livePos and (livePos-hrp.Position).Magnitude or math.huge
 								if rec.activeAlert or dryFallback then table.insert(valid,rec) end
 							end
 						end
 						table.sort(valid,function(a,b)
 							if a.activeAlert ~= b.activeAlert then return a.activeAlert end
 							if a.spot.isPreferred ~= b.spot.isPreferred then return a.spot.isPreferred end
-							return a.spot.dist < b.spot.dist
+							-- Finish the current viable approach instead of oscillating
+							-- between two equally near moving markers.
+							if (a.key == activeSpotKey) ~= (b.key == activeSpotKey) then return a.key == activeSpotKey end
+							return a.liveDistance < b.liveDistance
 						end)
 						usableSpots = valid
 					end
@@ -54727,7 +54961,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 							activeSpotSince = now
 						elseif now - activeSpotSince >= (if fastGrass then 5.5 else 8.0) then
 							-- Rotate away from stale/unreachable shaking spots (even when only 1 spot exists -> fall back to anchor walk!)
-							badSpotUntil[chosenRec.key] = now + 14
+							badSpotUntil[chosenRec.key] = now + (if fastGrass then 2.5 else 14)
 							activeSpotKey = nil
 							if #usableSpots > 1 then
 								chosenRec = usableSpots[2]
@@ -54757,37 +54991,45 @@ Diag.runProtected("Boot:WorldRunners", function()
 							return
 						end
 						local pos = SafetyNav.getLiveSpotPosition(spot)
+						if not pos then SafetyNav.setMoveDir(nil,"catch"); return end
 						local delta = pos - hrp.Position
 						local flat = Vector3.new(delta.X,0,delta.Z)
-						if fastMotion.target ~= live or fastMotion.anchor == true then
-							table.clear(fastMotion)
-							fastMotion.target = live
-							fastMotion.nextHop = lastGrassHopAt + 0.65
-							fastMotion.nextPulse = now + 0.65
+						local targetKey = alert or live
+						local function targetStillAllowed()
+							return grassStillAllowed() and live:IsDescendantOf(workspace)
+								and (alert == nil or (alert:IsDescendantOf(workspace) and alert.Enabled))
 						end
-						local action = CatchBot.fastGrassMotion(fastMotion,now,flat.Magnitude,math.abs(delta.Y),inGraceNow,isBlockedByBody,true)
+						if fastMotion.target ~= targetKey or fastMotion.anchor == true then
+							table.clear(fastMotion)
+							fastMotion.target = targetKey
+							fastMotion.nextHop = lastGrassHopAt + 0.18
+							fastMotion.nextPulse = now + 0.35
+							Diag.log("INFO", "GrassFast", ("Locked %s | %.0f studs"):format(spot.kind, flat.Magnitude))
+						end
+						local action = CatchBot.fastGrassMotion(fastMotion,now,flat.Magnitude,math.abs(delta.Y),inGraceNow,isBlockedByBody,alert ~= nil)
 						if action == "Hop" then
 							SafetyNav.setMoveDir(nil,"catch")
 							local gy, floor = SafetyNav.findGroundY(pos.X,pos.Y,pos.Z)
 							if not floor or math.abs(gy-pos.Y)>6 then gy=pos.Y+2.5 end
-							local function targetStillAllowed()
-								return grassStillAllowed() and live:IsDescendantOf(workspace)
-									and (alert == nil or (alert:IsDescendantOf(workspace) and alert.Enabled))
-							end
 							if targetStillAllowed() then
-								moveCharacterSafeHop(CFrame.new(pos.X,gy,pos.Z),targetStillAllowed)
-								lastGrassHopAt = now
-								fastMotion.nextPulse = now + 0.25
+								if moveCharacterSafeHop(CFrame.new(pos.X,gy,pos.Z),targetStillAllowed) then
+									lastGrassHopAt = now
+									fastMotion.nextPulse = now + 0.30
+								end
 							end
 						elseif action == "Walk" then
-							SafetyNav.setMoveDir(flat,"catch")
+							SafetyNav.setGrassMoveTarget(pos,1.1,targetStillAllowed)
 						elseif action == "Pulse" then
-							-- Short contact step, not continual orbiting. Server grace is respected.
-							local dir = flat.Magnitude > 0.25 and flat or hrp.CFrame.LookVector
-							local horizontal = Vector3.new(dir.X,0,dir.Z)
-							local dest = hrp.Position + (horizontal.Magnitude > 0.05 and horizontal.Unit*2.0 or Vector3.zero)
-							local danger = SafetyNav.collectNpcDangerZones(false)
-							SafetyNav.setMoveDir(SafetyNav.evaluatePointSafety(dest,danger,3,4) and dir or nil,"catch")
+							-- A single fixed contact step, never recalculate direction each tick.
+							if fastMotion.pulseTarget == nil then
+								local dir = flat.Magnitude > 0.25 and flat or hrp.CFrame.LookVector
+								local horizontal = Vector3.new(dir.X,0,dir.Z)
+								local dest = hrp.Position + (horizontal.Magnitude > 0.05 and horizontal.Unit*1.6 or Vector3.zero)
+								local danger = SafetyNav.collectNpcDangerZones(false)
+								if SafetyNav.evaluatePointSafety(dest,danger,3,4) then fastMotion.pulseTarget = dest end
+							end
+							if fastMotion.pulseTarget then SafetyNav.setGrassMoveTarget(fastMotion.pulseTarget,0.4,targetStillAllowed)
+							else SafetyNav.setMoveDir(nil,"catch") end
 						else
 							SafetyNav.setMoveDir(nil,"catch")
 						end
@@ -54869,13 +55111,13 @@ Diag.runProtected("Boot:WorldRunners", function()
 						elseif #orderedPatches > 1 and LocalPlayer:GetAttribute("CatchRotatePatches") ~= false then
 							if patchNoSpotSince == nil then
 								patchNoSpotSince = now
-							elseif now - patchNoSpotSince >= 2.8 then
+							elseif now - patchNoSpotSince >= (if fastGrass then 9 else 2.8) then
 								patchNoSpotSince = now
 								patchRotateIdx = (patchRotateIdx % #orderedPatches) + 1
 								preferredPatchId = orderedPatches[patchRotateIdx]
 							end
 						end
-						local grassPart, grassAnchorPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, allowedPatches, preferredPatchId)
+						local grassPart, grassAnchorPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, allowedPatches, preferredPatchId, nil, fastGrass)
 						if grassPart ~= nil and typeof(preferredPatchId) == "string" and CatchBot.patchPosCache ~= nil then
 							CatchBot.patchPosCache[preferredPatchId] = grassAnchorPos or grassPart.Position
 						end
@@ -54894,12 +55136,12 @@ Diag.runProtected("Boot:WorldRunners", function()
 								moveCharacterSafeHop(CFrame.new(cachedP.X, gy, cachedP.Z), if fastGrass then grassStillAllowed else isAutoFarmGrass)
 								task.wait(0.35)
 								SafetyNav.invalidateCaches()
-								grassPart, grassAnchorPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, allowedPatches, preferredPatchId)
+								grassPart, grassAnchorPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, allowedPatches, preferredPatchId, nil, fastGrass)
 							end
 						end
 						if grassPart == nil and allowedPatches ~= nil then
 							-- If pinned patch still isn't loaded or is fully covered by a trigger volume, fall back to any safe area grass rather than freezing idle!
-							if not fastGrass or allowedPatches == nil then
+							if not fastGrass then
 								grassPart, grassAnchorPos = SafetyNav.findSafeGrassAnchor(hrp.Position, mapModel, nil, nil)
 							end
 						end
@@ -54919,8 +55161,8 @@ Diag.runProtected("Boot:WorldRunners", function()
 							if fastMotion.target ~= grassPart or fastMotion.anchor ~= true then
 								table.clear(fastMotion)
 								fastMotion.target, fastMotion.anchor = grassPart,true
-								fastMotion.nextHop = lastGrassHopAt + 0.65
-								fastMotion.nextPulse = now + 1.3
+								fastMotion.nextHop = lastGrassHopAt + 0.3
+								fastMotion.nextPulse = now + 0.6
 							end
 							local action = CatchBot.fastGrassMotion(fastMotion,now,flat.Magnitude,math.abs(pos.Y-hrp.Position.Y),inGraceNow,isBlockedByBody,false)
 							if action == "Hop" then
@@ -54932,13 +55174,17 @@ Diag.runProtected("Boot:WorldRunners", function()
 									lastGrassHopAt = now
 								end
 							elseif action == "Walk" then
-								SafetyNav.setMoveDir(flat,"catch")
+								SafetyNav.setGrassMoveTarget(pos,2.8,grassStillAllowed)
 							elseif action == "Pulse" then
-								local dir = flat.Magnitude > 0.5 and flat or hrp.CFrame.LookVector
-								local horizontal = Vector3.new(dir.X,0,dir.Z)
-								local dest = hrp.Position + (horizontal.Magnitude > 0.05 and horizontal.Unit*2.0 or Vector3.zero)
-								local danger = SafetyNav.collectNpcDangerZones(false)
-								SafetyNav.setMoveDir(SafetyNav.evaluatePointSafety(dest,danger,3,4) and dir or nil,"catch")
+								if fastMotion.pulseTarget == nil then
+									local dir = flat.Magnitude > 0.5 and flat or hrp.CFrame.LookVector
+									local horizontal = Vector3.new(dir.X,0,dir.Z)
+									local dest = hrp.Position + (horizontal.Magnitude > 0.05 and horizontal.Unit*1.6 or Vector3.zero)
+									local danger = SafetyNav.collectNpcDangerZones(false)
+									if SafetyNav.evaluatePointSafety(dest,danger,3,4) then fastMotion.pulseTarget = dest end
+								end
+								if fastMotion.pulseTarget then SafetyNav.setGrassMoveTarget(fastMotion.pulseTarget,0.4,grassStillAllowed)
+								else SafetyNav.setMoveDir(nil,"catch") end
 							else
 								SafetyNav.setMoveDir(nil,"catch")
 							end
@@ -55115,7 +55361,9 @@ pcall(function()
 end)
 
 gui.Destroying:Connect(function()
+	if type(Diag.restoreDeferredRoutineHud) == "function" then pcall(Diag.restoreDeferredRoutineHud) end
 	if type(Diag.stopHeadlessGuard) == "function" then pcall(Diag.stopHeadlessGuard) end
+	if hubLive ~= nil then hubLive.routineHudStart = nil end
 	if THEME._v5 ~= nil then
 		if type(THEME._v5.closeDropdown) == "function" then
 			pcall(THEME._v5.closeDropdown)
