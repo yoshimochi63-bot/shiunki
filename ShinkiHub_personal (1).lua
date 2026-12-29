@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-test2"
+	local HUB_VERSION = "v10.7.3-test3"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -4699,6 +4699,7 @@ end
 -- ordinary active battle. This does not depend on the constructor being hookable.
 do
 	local heldGui, heldConn, wasEnabled = nil, nil, false
+	local heldPartyGui, heldPartyConn, partyWasEnabled = nil, nil, false
 	local registeredGui, registeredSession, renderSeenSession = nil, nil, nil
 	local cameraSnapshot, cameraHold, cameraReleasePending = nil, nil, nil
 	local hideSession, endingSession, endingAt = nil, nil, 0
@@ -4710,6 +4711,12 @@ do
 		heldGui, wasEnabled = nil, false
 		if heldConn then heldConn:Disconnect(); heldConn = nil end
 		if old and old.Parent and was then pcall(function() old.Enabled = true end) end
+	end
+	local function releasePartyGui()
+		local g, was = heldPartyGui, partyWasEnabled
+		heldPartyGui, partyWasEnabled = nil, false
+		if heldPartyConn then heldPartyConn:Disconnect(); heldPartyConn = nil end
+		if g and g.Parent and was then pcall(function() g.Enabled = true end) end
 	end
 	local function releaseCamera(session)
 		local held = cameraHold
@@ -4777,6 +4784,36 @@ do
 		end
 		if g.Enabled then wasEnabled = true; g.Enabled = false end
 	end
+	-- test3: the test2 log identified a distinct PresenterBattleParty root.
+	-- Only suppress it during a confirmed replacement while the headless guard owns the fight.
+	local function shouldHideParty(session)
+		if not shouldHide(session) or LocalPlayer:GetAttribute("SkipSwitches") ~= true then return false end
+		local ok, replacement = pcall(function()
+			local w = session.Choices and session.Choices:Get()
+			return type(w) == "table" and w.Stop == "replacement"
+		end)
+		return ok and replacement == true
+	end
+	local function refreshPartyGui(session)
+		if not shouldHideParty(session) then releasePartyGui(); return end
+		local g = PlayerGui:FindFirstChild("PresenterBattleParty")
+		if not g or not g:IsA("ScreenGui") then releasePartyGui(); return end
+		if heldPartyGui ~= g then
+			releasePartyGui()
+			heldPartyGui, partyWasEnabled = g, g.Enabled
+			heldPartyConn = g:GetPropertyChangedSignal("Enabled"):Connect(function()
+				if heldPartyGui ~= g or not g.Enabled then return end
+				if shouldHideParty(ClientBattleSession.current()) then
+					partyWasEnabled = true
+					g.Enabled = false
+				else
+					releasePartyGui()
+				end
+			end)
+			Diag.log("INFO", "SwitchHUD", "PresenterBattleParty suppressed during automated replacement")
+		end
+		if g.Enabled then partyWasEnabled = true; g.Enabled = false end
+	end
 	-- Only accept ScreenGui objects returned by the known BattleHudScreen
 	-- constructor; never disable unrelated menus, popups, or Survival screens.
 	function Diag.registerHeadlessHud(g)
@@ -4789,6 +4826,7 @@ do
 	function Diag.releaseHeadlessHud()
 		hideSession = nil
 		releaseGui()
+		releasePartyGui()
 		releaseCamera(ClientBattleSession.current())
 	end
 	function Diag.refreshHeadlessHud()
@@ -4797,6 +4835,7 @@ do
 		local hide = shouldHide(session)
 		hideSession = hide and session or nil
 		refreshGui(session, hide)
+		refreshPartyGui(session)
 		if type(Diag.checkDeferredRoutineHud) == "function" then Diag.checkDeferredRoutineHud(session, hide) end
 	end
 	-- Older runs may have installed persistent constructor hooks. Release any old
@@ -4812,7 +4851,7 @@ do
 	hubLive.stopHeadlessGuard = stopGuard
 	Diag.stopHeadlessGuard = stopGuard
 	childConn = PlayerGui.ChildAdded:Connect(function(child)
-		if (child.Name == "BattleHudScreen" or child == registeredGui) and isAliveRun() then pcall(Diag.refreshHeadlessHud) end
+		if (child.Name == "BattleHudScreen" or child.Name == "PresenterBattleParty" or child == registeredGui) and isAliveRun() then pcall(Diag.refreshHeadlessHud) end
 	end)
 	-- Preserve a recent verified overworld viewpoint during full headless. Unlike
 	-- arena startup hooks, this also handles a camera takeover after JoinIntro.
@@ -4872,7 +4911,7 @@ do
 	task.spawn(function()
 		while isAliveRun() and not stopped do
 			local ok = pcall(Diag.refreshHeadlessHud)
-			if not ok then hideSession = nil; pcall(releaseGui) end
+			if not ok then hideSession = nil; pcall(releaseGui); pcall(releasePartyGui) end
 			task.wait(0.08)
 		end
 		stopGuard()
@@ -19690,7 +19729,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		CatchBot.syncHuntMasterFromToggles("AutoOverworldHunt")
 		CatchBot.syncUiState()
 	end)
-	createToggleRow(huntCard, "catch", "Grass No Walk (Test)", "Park between visible grass markers; use existing movement path once per target. Can stall if grass needs walking.", "GrassNoWalkTest")
+	createToggleRow(huntCard, "catch", "Grass No Walk + Contact (Test)", "One safe hop per marker, then short contact steps when needed; pauses during grace and healing.", "GrassNoWalkTest")
 	createToggleRow(huntCard, "catch", "Roam No Walk (Test)", "One existing approach, then wait instead of zigzagging. Includes verified Enraged in Smart Survival; no new encounter API.", "RoamNoWalkTest")
 	createToggleRow(huntCard, "catch", "Shiny Roamers Only", "Ignore non-shiny roamers; keep farming grass when enabled", "OverworldShinyOnly", function()
 		CatchBot.syncUiState()
@@ -29042,6 +29081,85 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		return false
 	end
 
+	-- Post-vote visuals: only hide a dedicated Fate/card animation screen after
+	-- an accepted automated vote; leave unconfirmed, interactive or shared screens alone.
+	-- Use a capped observation window; independent loop avoids tying recovery to the vote loop.
+	function SurvivalBot.startAcceptedVoteVisualWindow()
+		if not isScreenSkip() then return end
+		SurvivalBot.voteVisualUntil = os.clock() + 7
+		SurvivalBot.voteVisualScanAt = 0
+		local now = os.clock()
+		if now - (SurvivalBot.voteVisualRootsAt or -math.huge) >= 15 then
+			SurvivalBot.voteVisualRootsAt = now
+			local names = {}
+			for _, g in ipairs(PlayerGui:GetChildren()) do
+				if g:IsA("ScreenGui") and g.Enabled and #names < 20 then names[#names+1] = g.Name end
+			end
+			Diag.log("INFO","FateHUD","Accepted vote; enabled roots: " .. table.concat(names,", "))
+		end
+	end
+	do
+		local held, heldAt, heldEnabled, lastLog = nil, 0, false, ""
+		local function release()
+			local g, was = held, heldEnabled
+			held, heldEnabled = nil, false
+			if g and g.Parent and was then pcall(function() g.Enabled = true end) end
+		end
+		local function eligible(now)
+			return isAliveRun() and isScreenSkip() and not Diag.isHubPaused() and not CatchBot.manualPauseActive
+				and LocalPlayer:GetAttribute("SurvivalAutoVoteCard") == true
+				and type(HealBot.isInActiveSurvivalRun) == "function" and HealBot.isInActiveSurvivalRun()
+				and now < (SurvivalBot.voteVisualUntil or 0)
+		end
+		local function refresh(now)
+			if not eligible(now) then release(); lastLog = ""; return end
+			if held then
+				-- Do not keep any root disabled indefinitely.
+				if not held.Parent or now-heldAt >= 2.5 or held.Enabled then release() end
+				return
+			end
+			if now < (SurvivalBot.voteVisualScanAt or 0) then return end
+			SurvivalBot.voteVisualScanAt = now + 0.25
+			for _, g in ipairs(PlayerGui:GetChildren()) do
+				if g ~= gui and g:IsA("ScreenGui") and g.Enabled then
+					local name = g.Name:lower()
+					local voteRoot = name:find("fate",1,true) ~= nil or name:find("card",1,true) ~= nil or name:find("vote",1,true) ~= nil
+					local dedicated = voteRoot and (name:find("survival",1,true) ~= nil or name:find("routerank",1,true) ~= nil or name:find("fate",1,true) ~= nil)
+					local heading, activeButton = false, false
+					if voteRoot or name:find("survival",1,true) or name:find("routerank",1,true) then
+						for _, d in ipairs(g:GetDescendants()) do
+							if d:IsA("TextLabel") and isVisiblyOnScreen(d) then
+								local h = d.Text:gsub("<[^>]->",""):upper():gsub("^%s+",""):gsub("%s+$","")
+								heading = heading or h == "FATE SELECTION" or h == "CARD SELECTED"
+							elseif d:IsA("GuiButton") and d.Active and isVisiblyOnScreen(d) then
+								activeButton = true
+							end
+						end
+					end
+					if heading then
+						local msg = g.Name .. " | isolated=" .. tostring(dedicated) .. " interactive=" .. tostring(activeButton)
+						if msg ~= lastLog then
+							lastLog = msg
+							Diag.log("INFO","FateHUD",msg)
+							if dedicated and not activeButton then
+								held, heldAt, heldEnabled = g, now, true
+								g.Enabled = false
+								Diag.log("INFO","FateHUD","Post-vote visual suppressed (2.5s maximum)")
+								return
+							end
+						end
+					end
+				end
+			end
+		end
+		task.spawn(function()
+			while isAliveRun() do
+				if not pcall(refresh,os.clock()) then pcall(release) end
+				task.wait(0.20)
+			end
+			release()
+		end)
+	end
 	local function getButtonText(btn)
 		if btn == nil then
 			return ""
@@ -29397,10 +29515,17 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		local mapId = ArrivalRoute.findLocalMapId(LocalPlayer)
 		if SurvivalBot.smartPreset(mapId) == "Manual" then return nil end
 		local prefs = SurvivalBot.smartUnfinished(SurvivalBot.smartGoals or SurvivalBot.smartGoalsForRoute(mapId), SurvivalBot.smartLevels or {})
-		if SurvivalBot.smartGoalKey ~= nil and (SurvivalBot.smartAutoMaxKey == SurvivalBot.smartGoalKey or SurvivalBot.smartConfirmed == SurvivalBot.smartGoalKey) then prefs = {} end
+		local maxed = SurvivalBot.smartGoalKey ~= nil and (SurvivalBot.smartAutoMaxKey == SurvivalBot.smartGoalKey or SurvivalBot.smartConfirmed == SurvivalBot.smartGoalKey)
+		if maxed then
+			-- Focus has its own existing user preference. Do not strand it on an empty strict list.
+			if isFocus then return nil end
+			prefs = {}
+		end
 		if not isFocus and LocalPlayer:GetAttribute("SurvivalSmartUtilityFallback") == true then
 			for _, k in ipairs({"Euphoria","PartyRevive","PartyHeal","PartyEnergy","Merchant","Activation"}) do prefs[#prefs+1] = k end
 		end
+		-- Before max: retain strict goals. After confirmed max: take any valid offered card.
+		if maxed then prefs[#prefs+1] = "Any" end
 		return prefs
 	end
 
@@ -29629,7 +29754,8 @@ Diag.runProtected("Boot:SurvivalBot", function()
 		-- Strict presets use a verified offered-card identity only; no generic UI guess.
 		local strict = SurvivalBot.smartVotePrefs(isFocus)
 		local strictKey = if strict ~= nil then SurvivalBot.smartCardKey(hintLabel) else nil
-		if strict ~= nil and (vote == nil or strictKey == nil or not table.find(strict, strictKey)) then return false end
+		local anyAfterMax = strict ~= nil and table.find(strict, "Any") ~= nil and type(hintLabel) == "string" and hintLabel ~= ""
+		if strict ~= nil and (vote == nil or (not anyAfterMax and (strictKey == nil or not table.find(strict, strictKey)))) then return false end
 		local prefs = strict or getVotePrefsList(isFocus)
 
 		-- Step 1: Look for already-open selectable card option buttons (never gated by battle state!)
@@ -29654,7 +29780,12 @@ Diag.runProtected("Boot:SurvivalBot", function()
 							if strict ~= nil then
 								local textKey = SurvivalBot.smartCardKey(rawTxt)
 								local nameKey = SurvivalBot.smartCardKey(d.Name)
-								sc = if textKey == strictKey or (textKey == nil and nameKey == strictKey) then 1000 else -1
+								if anyAfterMax and strictKey == nil then
+									local wanted = normKey(hintLabel)
+									sc = if wanted ~= "" and (normKey(rawTxt) == wanted or normKey(d.Name) == wanted) then 1000 else -1
+								else
+									sc = if strictKey ~= nil and (textKey == strictKey or (textKey == nil and nameKey == strictKey)) then 1000 else -1
+								end
 							end
 							if sc >= 0 then
 								table.insert(fallbackCardBtns, { btn = d, text = rawTxt, score = sc })
@@ -29746,6 +29877,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 			-- New pull arrived — never let an older completed key block it
 			voteCompletedPulls[lastVotePullKey] = nil
 			lastVoteAcceptedAt = 0
+			SurvivalBot.voteVisualUntil = 0
 		end
 		if pullKey ~= nil then
 			lastVotePullKey = pullKey
@@ -29824,6 +29956,7 @@ Diag.runProtected("Boot:SurvivalBot", function()
 			if okResp or string.find(errLow, "already", 1, true) ~= nil then
 				voteCompletedPulls[pullKey] = true
 				lastVoteAcceptedAt = os.clock()
+				if not isFocus then pcall(SurvivalBot.startAcceptedVoteVisualWindow) end
 				voteRetryState[pullKey] = nil
 				setSurvStatus((if isFocus then "Focus picked: " else "Voted card: ") .. label)
 				logSurv("INFO", "Vote accepted (" .. pullKey .. "): " .. label)
@@ -54069,15 +54202,37 @@ Diag.runProtected("Boot:WorldRunners", function()
 	local lastAnchorRecoverAt = 0
 
 	local fastMotion = {}
+	-- The park-only test repeatedly locked markers at 0 studs without a battle.
+	-- Retain the one-hop approach, then use the existing bounded contact step.
 	function CatchBot.noWalkGrassMotion(state, now, distance, dy, grace, blocked, hasMarker)
-		state.pulseUntil, state.pulseTarget = nil, nil
-		if grace or blocked or state.noWalkAttempted then return "Park" end
+		if grace or blocked then
+			state.pulseUntil, state.pulseTarget = nil, nil
+			state.nextPulse = now + 0.30
+			return "Park"
+		end
 		local threshold = hasMarker and 1.1 or 7
-		if distance <= threshold and dy <= 7 then return "Park" end
-		if now < (state.nextHop or 0) then return "Park" end
-		state.noWalkAttempted = true
-		state.nextHop = now + 0.7
-		return "Hop"
+		if not state.noWalkAttempted and (distance > threshold or dy > 7) then
+			if now < (state.nextHop or 0) then return "Park" end
+			state.noWalkAttempted = true
+			state.nextHop, state.nextPulse = now + 0.7, now + 0.30
+			return "Hop"
+		end
+		if distance > 7 or dy > 7 then
+			state.pulseUntil, state.pulseTarget = nil, nil
+			return "Park"
+		end
+		if state.pulseUntil and now < state.pulseUntil then return "Pulse" end
+		if state.pulseUntil then
+			state.pulseUntil, state.pulseTarget = nil, nil
+		end
+		if now < (state.nextPulse or 0) then return "Park" end
+		local n = state.contactCount or 0
+		if hasMarker and n >= 3 then return "Park" end
+		-- The anchor can wake again if no new marker has appeared.
+		state.contactCount = n + 1
+		state.pulseUntil = now + 0.50
+		state.nextPulse = now + (hasMarker and 1.20 or 2.50)
+		return "Pulse"
 	end
 	function CatchBot.fastGrassMotion(state, now, distance, dy, grace, blocked, hasMarker, noWalk)
 		if noWalk then return CatchBot.noWalkGrassMotion(state, now, distance, dy, grace, blocked, hasMarker) end
@@ -55151,6 +55306,10 @@ Diag.runProtected("Boot:WorldRunners", function()
 						elseif action == "Pulse" then
 							-- A single fixed contact step, never recalculate direction each tick.
 							if fastMotion.pulseTarget == nil then
+								if noWalk and not fastMotion.contactLogged then
+									fastMotion.contactLogged = true
+									Diag.log("INFO","GrassContact","Short contact step | " .. spot.kind)
+								end
 								local dir = flat.Magnitude > 0.25 and flat or hrp.CFrame.LookVector
 								local horizontal = Vector3.new(dir.X,0,dir.Z)
 								local dest = hrp.Position + (horizontal.Magnitude > 0.05 and horizontal.Unit*1.6 or Vector3.zero)
