@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-post-grace-retry-test"
+	local HUB_VERSION = "v10.7.4-visual-audit"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -16353,6 +16353,206 @@ do
 	traceStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 	traceStatusLbl.Parent = traceRow
 	setFont(traceStatusLbl, Enum.FontWeight.Medium)
+
+	-- Local-only readable report. The original Copy Snapshot remains unchanged.
+	do
+		local reportRow = appendCardRow(traceCard, 42)
+		local reportBtn = Instance.new("TextButton")
+		reportBtn.Size = UDim2.new(1, -24, 0, 32)
+		reportBtn.Position = UDim2.fromOffset(12, 5)
+		reportBtn.BackgroundColor3 = THEME.GreenSoft
+		reportBtn.BorderSizePixel = 0
+		reportBtn.Text = "Copy Diagnostic Report"
+		reportBtn.TextColor3 = THEME.Green
+		reportBtn.TextSize = 11
+		reportBtn.Parent = reportRow
+		addCorner(reportBtn, 7)
+		addStroke(reportBtn, THEME.GreenStroke, 1)
+		setFont(reportBtn, Enum.FontWeight.Bold)
+		-- Unified Diagnostic Report v1. Read-only text summarization.
+		-- The source is the existing exported diagnostic text; no new game/world queries.
+		local function unifiedReport(state, dump, traceText, settings)
+		    local out = {"SHINKI UNIFIED DIAGNOSTIC REPORT | schema=1",
+		        "Read-only report. Current settings are not historical settings. Unknown is not zero.",
+		        ""}
+		    local function add(s) out[#out+1]=s end
+		    local function lines(s)
+		        return tostring(s or ""):gmatch("[^\r\n]+")
+		    end
+		    local function numberField(s,key)
+		        -- whitespace or line start prevents matching a longer field name.
+		        return tonumber((" "..tostring(s or "")):match("%s"..key.."=([%d.]+)"))
+		    end
+		    local function valueField(s,key)
+		        return (" "..tostring(s or "")):match("%s"..key.."=([^%s|]+)") or "?"
+		    end
+		    local function timeText(x)
+		        if x == nil then return "?" end
+		        return string.format("%.2fs",x)
+		    end
+		    local function countText(x)
+		        if x == nil then return "?" end
+		        return tostring(x)
+		    end
+		    local function statsText(a)
+		        if #a==0 then return "n=0; unknown" end
+		        table.sort(a)
+		        local sum=0
+		        for _,v in ipairs(a) do sum=sum+v end
+		        local mid=(#a+1)/2
+		        local med=(a[math.floor(mid)]+a[math.ceil(mid)])/2
+		        return string.format("n=%d | mean=%.2fs | median=%.2fs | min=%.2fs | max=%.2fs",#a,sum/#a,med,a[1],a[#a])
+		    end
+		    add("=== CURRENT SNAPSHOT ===")
+		    for line in lines(state) do
+		        if line:match("^Version:") or line:match("^Controls:")
+		            or line:match("^Smart Survival:") or line:match("^Loops:")
+		            or line:match("^Party:") or line:match("^BattlePace:")
+		            or line:match("^NoWalkTest:") then
+		            add(line)
+		        end
+		    end
+		    for line in lines(dump) do
+		        if line:match("^Shinki Hub ") or line:match("^Mem:") or line:match("^MemTags:") then
+		            add(line)
+		        end
+		    end
+		    add("")
+		    add("=== CURRENT VISUAL SETTINGS (at copy time) ===")
+		    if settings and #settings>0 then
+		        for _,line in ipairs(settings) do add(line) end
+		    else add("Settings unavailable.") end
+		    add("")
+		    add("=== RECENT RECORDED WORLD INTERVALS ===")
+		    add("Timing starts at observed previous battle loss; not a video-confirmed battle end. Excludes initial/open intervals from statistics.")
+		    local rows,current={},nil
+		    for line in lines(traceText) do
+		        local id,mode,prev,nextKind,gap,status = line:match("^#(%d+)%s+.-%s+|%s+(.-)%s+|%s+prev=(.-)%s+next=(.-)%s+|%s+gap=([%d.]+)s%s+%(([^)]+)%)")
+		        if id then
+		            current={id=id,mode=mode,prev=prev,nextKind=nextKind,gap=tonumber(gap),status=status}
+		            rows[#rows+1]=current
+		        elseif line:match("^%s*#%d+") then
+		            current=nil -- trial rows are a different record type.
+		        elseif current then
+		            if line:match("^%s*grace:") then
+		                current.gracePeak=numberField(line,"peak")
+		                current.graceStart=numberField(line,"firstPositive")
+		                current.graceZero=numberField(line,"zeroAfterPositive")
+		            elseif line:match("^%s*grass:") then
+		                current.firstAlert=numberField(line,"firstNearbyAlert")
+		            elseif line:match("^%s*quality:") then
+		                current.sampleGap=numberField(line,"maxSampleGap")
+		            elseif line:match("^%s*coverage:") then
+		                current.coverageSamples=numberField(line,"samples")
+		                current.coverageComplete=numberField(line,"complete")
+		                current.enabledPeak=numberField(line,"enabledPeak")
+		            elseif line:match("^%s*onset:") then
+		                current.routeEnabled=numberField(line,"routeEnabled")
+		            end
+		        end
+		    end
+		    local manual,active={},{}
+		    local initial,open,joined,other=0,0,0,0
+		    local peak=nil
+		    local coverageRows,fullRows=0,0
+		    for _,r in ipairs(rows) do
+		        if r.status=="open" then open=open+1
+		        elseif r.prev=="initial" then initial=initial+1
+		        elseif r.status=="joined" then
+		            joined=joined+1
+		            if r.gap then
+		                if r.mode=="Idle" then manual[#manual+1]=r.gap
+		                else active[#active+1]=r.gap end
+		            end
+		        else other=other+1 end
+		        if r.enabledPeak~=nil and r.coverageComplete and r.coverageComplete>0 then
+		            coverageRows=coverageRows+1
+		            if r.coverageComplete==r.coverageSamples then fullRows=fullRows+1 end
+		            peak=math.max(peak or 0,r.enabledPeak)
+		        end
+		    end
+		    add(string.format("Retained intervals=%d | joined (excluding initial)=%d | initial=%d | open=%d | other=%d",#rows,joined,initial,open,other))
+		    add("Idle intervals: "..statsText(manual))
+		    add("Non-idle intervals: "..statsText(active))
+		    add(string.format("Peak enabled marker objects in retained records=%s | coverage records=%d | fully sampled coverage records=%d",countText(peak),coverageRows,fullRows))
+		    add("Screen-visible grace timer count: UNKNOWN (not measured by this recorder). Enabled objects != visible timers or distinct encounters.")
+		    if #rows==0 then add("No usable recorded intervals; verify recorder status or use raw snapshot.") end
+		    add("")
+		    add("=== LAST 12 INTERVALS | observation times relative to interval start ===")
+		    for i=math.max(1,#rows-11),#rows do
+		        local r=rows[i]
+		        add(string.format("#%s %s | %s -> %s | gap=%s (%s) | grace observed=%s->%s (peak %s) | first alert=%s | enabled marker peak=%s | complete samples=%s/%s | max sample gap=%s",
+		            r.id,r.mode,r.prev,r.nextKind,timeText(r.gap),r.status,timeText(r.graceStart),
+		            timeText(r.graceZero),timeText(r.gracePeak),timeText(r.firstAlert),
+		            countText(r.enabledPeak),countText(r.coverageComplete),countText(r.coverageSamples),timeText(r.sampleGap)))
+		    end
+		    add("")
+		    add("=== RECENT UI LOG EVIDENCE (buffered events only) ===")
+		    local ui={Headless=0,SwitchHUD=0,FateHUD=0,Survival=0}
+		    local last={}
+		    local warnings=0
+		    for line in lines(dump) do
+		        local t,level,tag=line:match("^%[%+(%d+)s[^%]]*%]%s+(%u+)/([^:]+):")
+		        if level=="WARN" or level=="ERROR" then warnings=warnings+1 end
+		        if tag and ui[tag]~=nil then
+		            ui[tag]=ui[tag]+1
+		            last[tag]=t
+		        end
+		    end
+		    for _,tag in ipairs({"Headless","SwitchHUD","FateHUD","Survival"}) do
+		        add(tag..": "..tostring(ui[tag]).." buffered events"..(last[tag] and ("; last +"..last[tag].."s") or ""))
+		    end
+		    add("Warnings/errors in copied log buffer: "..tostring(warnings))
+		    add("Switch, Fate, potion, card and battle HUD screen visibility: UNKNOWN without direct visual evidence.")
+		    add("Zero buffered events is not evidence of absence. For raw evidence, use Copy Snapshot.")
+		    add("=== END REPORT ===")
+		    return table.concat(out,"\n")
+		end
+		reportBtn.MouseButton1Click:Connect(function()
+			local clipboard = type(setclipboard) == "function" and setclipboard
+				or (type(toclipboard) == "function" and toclipboard or nil)
+			if not clipboard then
+				V5.toast("Diagnostic report", "Clipboard unavailable. Copy Snapshot may also be unavailable.", 3, "warn")
+				return
+			end
+			local ok, report = pcall(function()
+				local settings = {}
+				for _, entry in ipairs({
+				{"Encounter recorder", "GraceEncounterDiagnostics"},
+				{"Low Memory", "LowMemoryMode"},
+				{"Ultra RAM", "UltraRamStripPbr"},
+				{"Hatch and cutscenes", "SkipCutscenes"},
+				{"Screen and grass animations", "SkipScreenAnims"},
+				{"Battle opening", "SkipOpening"},
+				{"Switch animations", "SkipSwitches"},
+				{"Moves and captures", "SkipBattleAnims"},
+				{"Skip 3D arena", "SkipBattleArena3D"},
+				{"Skip battle HUD", "SkipBattleHud"},
+				{"Smart routine HUD", "SmartRoutineHud"},
+				{"Defer routine HUD", "DeferRoutineHudMount"},
+				{"Run animation", "SkipRunAnim"},
+				{"XP/results", "AutoSkipVictoryResults"},
+				}) do
+					local v = LocalPlayer:GetAttribute(entry[2])
+					local label = v == true and "ON" or (v == false and "OFF" or "UNKNOWN")
+					settings[#settings+1] = entry[1] .. ": " .. label
+				end
+				local traceText = ""
+				if type(Diag.encounterTraceDump) == "function" then
+					local traceOK, trace = pcall(Diag.encounterTraceDump)
+					if traceOK and type(trace) == "string" then traceText = trace end
+				end
+				return unifiedReport(Diag.buildLiveStateText(), Diag.buildDump(80), traceText, settings)
+			end)
+			if not ok or type(report) ~= "string" then
+				V5.toast("Diagnostic report", "Could not build report; use Copy Snapshot.", 3, "warn")
+				return
+			end
+			local copied = pcall(clipboard, report)
+			V5.toast("Diagnostic report", copied and "Copied compact report." or "Clipboard copy failed.", 3, copied and "info" or "warn")
+		end)
+	end
+
 	local feedCard = makeSectionCard(outputPage, 3, "perf", "Live Output Feed (Newest First)")
 
 	local filterRow = appendCardRow(feedCard, 36)
