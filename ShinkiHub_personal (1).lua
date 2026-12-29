@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-hybrid-test"
+	local HUB_VERSION = "v10.7.3-hybrid-entry-test"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -19768,7 +19768,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		CatchBot.syncHuntMasterFromToggles("AutoOverworldHunt")
 		CatchBot.syncUiState()
 	end)
-	createToggleRow(huntCard, "catch", "Grass Hybrid Approach (Test)", "Near: short fixed walk; far: one safe teleport or small clear drop. Park during countdown; bounded fallback when dry.", "GrassNoWalkTest")
+	createToggleRow(huntCard, "catch", "Grass Hybrid Entry (Test)", "Enter the selected tile once; near: short walk, far: clear low drop. Park during countdown; bounded fallback when dry.", "GrassNoWalkTest")
 	createToggleRow(huntCard, "catch", "Roam No Walk (Test)", "One existing approach, then wait instead of zigzagging. Includes verified Enraged in Smart Survival; no new encounter API.", "RoamNoWalkTest")
 	createToggleRow(huntCard, "catch", "Shiny Roamers Only", "Ignore non-shiny roamers; keep farming grass when enabled", "OverworldShinyOnly", function()
 		CatchBot.syncUiState()
@@ -52694,8 +52694,8 @@ Diag.stateSnapshotProvider = function()
 		string.format("NoWalkTest: grass=%s roam=%s | last=%s", tostring(LocalPlayer:GetAttribute("GrassNoWalkTest")==true), tostring(LocalPlayer:GetAttribute("RoamNoWalkTest")==true), tostring(CatchBot.noWalkLast or "-")),
 		(function()
 			local st = CatchBot.hybridStats or {}
-			return string.format("HybridTest: attempts=%d joined=%d walk=%d direct=%d drop=%d park=%d seeds=%d failed=%d cancelled=%d | last=%s",
-				st.attempts or 0,st.joined or 0,st.walks or 0,st.direct or 0,st.drops or 0,st.park or 0,st.seeds or 0,st.failed or 0,st.cancelled or 0,tostring(st.last or "Idle"))
+			return string.format("HybridEntryTest: entry=%d attempts=%d joined=%d walk=%d contact=%d direct=%d drop=%d park=%d seeds=%d failed=%d cancelled=%d | last=%s",
+				st.entries or 0,st.attempts or 0,st.joined or 0,st.walks or 0,st.contacts or 0,st.direct or 0,st.drops or 0,st.park or 0,st.seeds or 0,st.failed or 0,st.cancelled or 0,tostring(st.last or "Idle"))
 		end)(),
 		string.format("Loops: Defeat=%s(waitCd=%s,allAreas=%s) Boss=%s Catch=%s(Grass=%s,Roam=%s,Apex=%s,Hop=%s) Chest=%s SurvJoin=%s SurvLock=%s DeclRev=%s AdvRoute=%s Merch=%s", tostring(isAutoDefeatActive()), tostring(defeatWaitingCooldown), tostring(LocalPlayer:GetAttribute("AutoDefeatAllAreas") == true), tostring(Diag.isAutoFightBosses()), tostring(isAutoCatchActive()), tostring(isAutoFarmGrass()), tostring(isAutoOverworldHunt()), tostring(isAutoFightApex()), tostring(LocalPlayer:GetAttribute("AutoHopRoutes") == true), tostring(isAutoCollectChests()), tostring(LocalPlayer:GetAttribute("SurvivalAutoJoin") == true), tostring(LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false), tostring(LocalPlayer:GetAttribute("SurvivalAutoDeclineRevive") == true), tostring(LocalPlayer:GetAttribute("SurvivalAdvanceRouteOnEnd") == true), tostring(LocalPlayer:GetAttribute("MerchantAutoBuy") == true)),
 		string.format("Party: %s | Heal=%s(scope=%s,busy=%s) | ReadyNPCs=%d | ReadyChests=%d(route=%d)", hpTxt, tostring(isAutoHealEnabled()), tostring(HealBot.getScope()), tostring(HealBot.isHealingNow), readyNpcs, readyChests, liveReadyChests),
@@ -54665,7 +54665,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 	end
 	function CatchBot.hybridGrassStats()
 		if not CatchBot.hybridStats then
-			CatchBot.hybridStats={attempts=0,joined=0,walks=0,direct=0,drops=0,park=0,seeds=0,failed=0,cancelled=0,last="Idle",retry=setmetatable({},{__mode="k"})}
+			CatchBot.hybridStats={attempts=0,joined=0,walks=0,direct=0,drops=0,park=0,seeds=0,failed=0,cancelled=0,entries=0,contacts=0,last="Idle",retry=setmetatable({},{__mode="k"})}
 		end
 		return CatchBot.hybridStats
 	end
@@ -54683,7 +54683,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 		end)
 		return ok and clear
 	end
-	function CatchBot.runHybridGrassTrial(spots,hrp,mapModel,allowedPatches,preferredPatchId,approachAllowed,holdAllowed)
+	function CatchBot.runHybridGrassTrial(spots,hrp,mapModel,allowedPatches,preferredPatchId,approachAllowed,holdAllowed,entryKey)
 		local st=CatchBot.hybridGrassStats()
 		SafetyNav.setMoveDir(nil,"catch")
 		local function owned()
@@ -54702,6 +54702,52 @@ Diag.runProtected("Boot:WorldRunners", function()
 			if not SafetyNav.evaluatePointSafety(dest,danger,3,4)
 				or SafetyNav.segmentCrossesDangerVolume(hrp.Position,dest,danger,5,5) then return nil end
 			return dest
+		end
+		-- Entry is distinct from approaching a live encounter. Do not count the
+		-- tile as an encounter or re-enter after every ordinary battle.
+		if entryKey~=nil and (st.entryKey~=entryKey or st.entryRoot~=hrp) then
+			st.entryKey,st.entryRoot=entryKey,hrp
+			st.entryDone,st.entryRetryAt=false,0
+			st.idleSince=nil
+			st.nextSeed=0
+		end
+		if entryKey~=nil and not st.entryDone and now>=(st.entryRetryAt or 0) then
+			st.entryRetryAt=now+2
+			local part,pos=SafetyNav.findSafeGrassAnchor(hrp.Position,mapModel,allowedPatches,preferredPatchId,false,true)
+			if part and part:IsDescendantOf(workspace) and (mapModel==nil or part:IsDescendantOf(mapModel)) then
+				pos=pos or part.Position
+				-- If on the anchor, choose a different point INSIDE this tile,
+				-- rather than sending an identical transform.
+				if flat(hrp.Position,pos)<1.5 then
+					local dx=math.min(2.5,part.Size.X*0.32)
+					local dz=math.min(2.5,part.Size.Z*0.32)
+					local best,bestD=nil,1.2
+					for _,offset in ipairs({Vector3.new(dx,0,0),Vector3.new(-dx,0,0),Vector3.new(0,0,dz),Vector3.new(0,0,-dz)}) do
+						local pt=part.CFrame:PointToWorldSpace(offset)
+						local d=flat(hrp.Position,pt)
+						if d>bestD and safeDest(pt) then best,bestD=pt,d end
+					end
+					pos=best
+				end
+				local to=safeDest(pos)
+				local function entryValid()
+					return approachAllowed() and owned() and not hrp.Anchored and part:IsDescendantOf(workspace)
+				end
+				if to and entryValid() and flat(hrp.Position,to)>=1.2 then
+					if moveCharacterTo(CFrame.new(to),entryValid) then
+						st.entryDone=true
+						st.entries=st.entries+1
+						st.idleSince=os.clock()
+						st.nextSeed=os.clock()+3
+						st.last="Entered tile"
+						CatchBot.noWalkLast="Hybrid: Entered tile"
+						CatchBot.setStatus("Hybrid grass: entered tile; scanning for shake")
+						Diag.log("INFO","HybridGrass","Entry: direct safe tile relocation")
+						SafetyNav.invalidateCaches()
+						return -- next normal tick rescans newly streamed indicators
+					end
+				end
+			end
 		end
 		local chosen,dest,startPos,bestDist,bestPref
 		local sawLive=false
@@ -54777,6 +54823,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 			return
 		end
 		st.idleSince=nil
+		if entryKey~=nil then st.entryDone=true end
 		local marker,live=chosen.alertGui,chosen.inst or chosen.part
 		local function markerLive()
 			return marker:IsDescendantOf(workspace) and marker.Enabled and live:IsDescendantOf(workspace)
@@ -54791,7 +54838,24 @@ Diag.runProtected("Boot:WorldRunners", function()
 		local mode="Park"
 		local dy=math.abs(dest.Y-hrp.Position.Y)
 		if bestDist<=1.1 and dy<=2.5 then
-			st.park=st.park+1
+			local contact=nil
+			if initialGrace==nil or initialGrace<=0.05 then
+				local direction=Vector3.new(startPos.X-hrp.Position.X,0,startPos.Z-hrp.Position.Z)
+				if direction.Magnitude<0.2 then
+					local look=hrp.CFrame.LookVector
+					direction=Vector3.new(look.X,0,look.Z)
+				end
+				if direction.Magnitude>0.05 then
+					local p=hrp.Position+direction.Unit*2.0
+					local raw=Vector3.new(p.X,startPos.Y,p.Z)
+					contact=safeDest(raw)
+				end
+			end
+			if contact and math.abs(contact.Y-hrp.Position.Y)<=2.5 then
+				mode="Contact"
+				st.contacts=st.contacts+1
+				shortWalk(contact,valid,0.45)
+			else st.park=st.park+1 end
 		elseif bestDist<=7 and dy<=2.5 then
 			mode="Walk"
 			st.walks=st.walks+1
@@ -54799,7 +54863,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 		else
 			mode="Direct"
 			local landing=dest
-			if bestDist>=18 and CatchBot.hybridDropClear(hrp,dest) then
+			if bestDist>7 and CatchBot.hybridDropClear(hrp,dest) then
 				local above=dest+Vector3.new(0,2.5,0)
 				if SafetyNav.evaluatePointSafety(above,danger,3,4)
 					and not SafetyNav.segmentCrossesDangerVolume(hrp.Position,above,danger,5,5) then
@@ -55026,6 +55090,9 @@ Diag.runProtected("Boot:WorldRunners", function()
 		while isAliveRun() and gui.Parent ~= nil do
 			task.wait(0.1)
 			local okStep, errStep = xpcall(function()
+				if CatchBot.hybridStats and (not isAutoFarmGrass() or LocalPlayer:GetAttribute("GrassNoWalkTest")~=true) then
+					CatchBot.hybridStats.entryKey=nil
+				end
 				if observedHealResume ~= (CatchBot.healResumeSerial or 0) then
 					observedHealResume = CatchBot.healResumeSerial or 0
 					SafetyNav.setMoveDir(nil, "catch")
@@ -55818,7 +55885,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 						end
 						CatchBot.runHybridGrassTrial(spots, hrp, mapModel, allowedPatches, preferredPatchId,
 							function() return holdHybrid() and grassStillAllowed() and not isBlockedByBody and not hrp.Anchored and hum.Health>0 and hum.WalkSpeed>0 end,
-							holdHybrid)
+							holdHybrid,tostring(mapId).."|"..tostring(preferredPatchId or "*").."|"..tostring(CatchBot.healResumeSerial or 0))
 						return
 					end
 					if fastGrass then
