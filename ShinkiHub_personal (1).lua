@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-test3"
+	local HUB_VERSION = "v10.7.3-grace-test"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -4700,6 +4700,7 @@ end
 do
 	local heldGui, heldConn, wasEnabled = nil, nil, false
 	local heldPartyGui, heldPartyConn, partyWasEnabled = nil, nil, false
+	local partyReplacementSession, partyReplacementAt = nil, 0
 	local registeredGui, registeredSession, renderSeenSession = nil, nil, nil
 	local cameraSnapshot, cameraHold, cameraReleasePending = nil, nil, nil
 	local hideSession, endingSession, endingAt = nil, nil, 0
@@ -4715,6 +4716,7 @@ do
 	local function releasePartyGui()
 		local g, was = heldPartyGui, partyWasEnabled
 		heldPartyGui, partyWasEnabled = nil, false
+		partyReplacementSession, partyReplacementAt = nil, 0
 		if heldPartyConn then heldPartyConn:Disconnect(); heldPartyConn = nil end
 		if g and g.Parent and was then pcall(function() g.Enabled = true end) end
 	end
@@ -4784,22 +4786,30 @@ do
 		end
 		if g.Enabled then wasEnabled = true; g.Enabled = false end
 	end
-	-- test3: the test2 log identified a distinct PresenterBattleParty root.
-	-- Only suppress it during a confirmed replacement while the headless guard owns the fight.
+	-- test4: keep the known party root hidden through its short replacement-to-turn
+	-- transition; the normal game GUI is immediately restored for manual control.
 	local function shouldHideParty(session)
-		if not shouldHide(session) or LocalPlayer:GetAttribute("SkipSwitches") ~= true then return false end
-		local ok, replacement = pcall(function()
+		if session == nil or LocalPlayer:GetAttribute("SkipSwitches") ~= true then return false end
+		local ok, stop = pcall(function()
 			local w = session.Choices and session.Choices:Get()
-			return type(w) == "table" and w.Stop == "replacement"
+			return type(w) == "table" and w.Stop or nil
 		end)
-		return ok and replacement == true
+		if not ok then return false end
+		local replacement = stop == "replacement"
+		local tail = partyReplacementSession == session and os.clock()-partyReplacementAt < 0.40
+		if not replacement and not tail then return false end
+		if not shouldHide(session) then return false end
+		if replacement then partyReplacementSession, partyReplacementAt = session, os.clock() end
+		return true
 	end
 	local function refreshPartyGui(session)
 		if not shouldHideParty(session) then releasePartyGui(); return end
 		local g = PlayerGui:FindFirstChild("PresenterBattleParty")
 		if not g or not g:IsA("ScreenGui") then releasePartyGui(); return end
 		if heldPartyGui ~= g then
+			local recentSession, recentAt = partyReplacementSession, partyReplacementAt
 			releasePartyGui()
+			partyReplacementSession, partyReplacementAt = recentSession, recentAt
 			heldPartyGui, partyWasEnabled = g, g.Enabled
 			heldPartyConn = g:GetPropertyChangedSignal("Enabled"):Connect(function()
 				if heldPartyGui ~= g or not g.Enabled then return end
@@ -4903,6 +4913,12 @@ do
 			if renderSeenSession ~= session then
 				renderSeenSession = session
 				pcall(Diag.refreshHeadlessHud)
+			end
+			-- A party menu can enable between the 80ms polls. Check the exact
+			-- visible root at render time, without scanning unrelated GUIs.
+			if session ~= nil and hideSession == session and LocalPlayer:GetAttribute("SkipSwitches") == true then
+				local party = PlayerGui:FindFirstChild("PresenterBattleParty")
+				if party and party:IsA("ScreenGui") and party.Enabled then pcall(refreshPartyGui, session) end
 			end
 			local ok = pcall(cameraTick)
 			if not ok then pcall(releaseCamera, ClientBattleSession.current()) end
@@ -16322,7 +16338,22 @@ do
 	local snapBtn, snapStroke = makeOutBtn(0.58, 0.24, 4, -8, "Dump State", THEME.ControlBg, THEME.TextPrimary, THEME.BorderStrong, false)
 	local clearOutBtn, clearOutStroke = makeOutBtn(0.82, 0.18, 2, -14, "Clear", THEME.ControlBg, THEME.TextMuted, THEME.Border, false)
 
-	local feedCard = makeSectionCard(outputPage, 2, "perf", "Live Output Feed (Newest First)")
+	LocalPlayer:SetAttribute("GraceEncounterDiagnostics", false)
+	local traceCard = makeSectionCard(outputPage, 2, "bug", "Grace & Encounter Diagnostics")
+	createToggleRow(traceCard, "output", "Record Encounter Timings", "Observe only; Copy Snapshot includes the local trace.", "GraceEncounterDiagnostics")
+	local traceRow = appendCardRow(traceCard, 34)
+	local traceStatusLbl = Instance.new("TextLabel")
+	traceStatusLbl.Size = UDim2.new(1, -24, 1, 0)
+	traceStatusLbl.Position = UDim2.fromOffset(12, 0)
+	traceStatusLbl.BackgroundTransparency = 1
+	traceStatusLbl.Text = "Off — enable to record"
+	traceStatusLbl.TextColor3 = THEME.TextMuted
+	traceStatusLbl.TextSize = 10.5
+	traceStatusLbl.TextWrapped = true
+	traceStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+	traceStatusLbl.Parent = traceRow
+	setFont(traceStatusLbl, Enum.FontWeight.Medium)
+	local feedCard = makeSectionCard(outputPage, 3, "perf", "Live Output Feed (Newest First)")
 
 	local filterRow = appendCardRow(feedCard, 36)
 	local FILTERS = {
@@ -16413,6 +16444,9 @@ do
 			return
 		end
 		outStatsLbl.Text = Diag.getStatsText()
+		if type(Diag.encounterTraceStatus) == "function" then
+			traceStatusLbl.Text = Diag.encounterTraceStatus()
+		end
 		local allLogs = Diag.getLogs()
 		local shown = {}
 		for i = #allLogs, 1, -1 do
@@ -16459,6 +16493,10 @@ do
 
 	copyAllBtn.MouseButton1Click:Connect(function()
 		local full = Diag.buildLiveStateText() .. "\n\n" .. Diag.buildDump(80)
+		if type(Diag.encounterTraceDump) == "function" then
+			local okTrace,traceTxt = pcall(Diag.encounterTraceDump)
+			if okTrace and type(traceTxt) == "string" and traceTxt ~= "" then full = full .. "\n\n" .. traceTxt end
+		end
 		local clipFn = if typeof(setclipboard) == "function"
 			then setclipboard
 			elseif typeof(toclipboard) == "function" then toclipboard
@@ -16495,6 +16533,7 @@ do
 	V5.bindTheme(function()
 		outputPage.ScrollBarImageColor3 = THEME.BorderStrong
 		outStatsLbl.TextColor3 = THEME.TextMuted
+		traceStatusLbl.TextColor3 = THEME.TextMuted
 		outNoteBox.BackgroundColor3 = THEME.ControlBg
 		outNoteBox.TextColor3 = THEME.TextPrimary
 		outNoteBox.PlaceholderColor3 = THEME.TextDim
@@ -41530,6 +41569,292 @@ local function isWorldFreeForMove(settleSec)
 	return true
 end
 
+-- Grace & Encounter Diagnostics: passive observation only. No gameplay calls.
+do
+    (function()
+        -- Passive encounter timing accumulator. All inputs are observations, not commands.
+        local function newEncounterTrace()
+            local trace = { rows = {}, total = 0, lastBattle = nil, lastKind = nil, active = nil }
+            local function at(c, now) return math.max(0, now-c.start) end
+            local function mark(c, key, value)
+                if c[key] == nil then c[key] = value end
+            end
+            local function fmt(v)
+                return type(v) == "number" and string.format("%.2fs",v) or "?"
+            end
+            local function show(v) return v == nil and "?" or tostring(v) end
+            local function summary(c, now)
+                local last = c.last or {}
+                return string.format(
+                    "#%d %s | %s | prev=%s next=%s | gap=%s (%s) | goneEvent=%s worldReady=%s bodyReady=%s\n" ..
+                    "  grace: initial=%s peak=%s firstPositive=%s zeroAfterPositive=%s expiryMissing=%s atLastWorld=%s atJoin=%s\n" ..
+                    "  grass: firstNearbyAlert=%s graceAtFirstAlert=%s firstEnableTransition=%s firstCloseAlert=%s firstMovingPart=%s firstPartMotion=%s lastNearby=%s nearest=%s lastSampleAge=%s complete=%s\n" ..
+                    "  firstDisplacement=%s firstHeal=%s lastContext=%s",
+                    c.id, c.route, c.mode, show(c.prev), show(c.nextKind),
+                    fmt(c.finish and (c.finish-c.start) or at(c,now)), c.result or "open",
+                    fmt(c.gone), fmt(c.ready), fmt(c.bodyReady),
+                    fmt(c.graceInitial), fmt(c.graceMax), fmt(c.gracePositive), fmt(c.graceZero),
+                    fmt(c.graceLost), fmt(last.grace), fmt(c.joinGrace),
+                    fmt(c.firstAlert), fmt(c.firstAlertGrace), fmt(c.firstEnable), fmt(c.firstClose), fmt(c.firstMoving), fmt(c.firstMotion),
+                    show(last.alerts), last.nearest and string.format("%.1fst", last.nearest) or "?",
+                    fmt(c.finish and last.now and math.max(0,c.finish-last.now) or nil), show(last.complete),
+                    fmt(c.move), fmt(c.heal), show(last.context))
+            end
+            function trace.finish(c, now, result)
+                if not c or c.finish then return end
+                c.finish, c.result = now, result
+                trace.rows[#trace.rows+1] = c
+                if #trace.rows > 12 then table.remove(trace.rows,1) end
+                trace.active = nil
+            end
+            function trace.sample(x)
+                if x.session then
+                    if trace.active then
+                        local c = trace.active
+                        c.nextKind, c.joinGrace = x.kind, x.grace
+                        trace.finish(c,x.now,"joined")
+                        trace.lastJoined = c
+                    elseif trace.lastJoined and trace.lastBattle == x.session and x.kind ~= "unknown" then
+                        trace.lastJoined.nextKind = x.kind
+                    end
+                    if trace.lastBattle ~= x.session or x.kind ~= "unknown" then trace.lastKind=x.kind end
+                    trace.lastBattle=x.session
+                    return
+                end
+                if trace.active and trace.active.route ~= x.route then
+                    trace.finish(trace.active,x.now,"route_changed")
+                end
+                if trace.active == nil then
+                    trace.total = trace.total+1
+                    trace.active = {id=trace.total, start=x.now, route=x.route,
+                        mode=x.mode, prev=trace.lastBattle and trace.lastKind or "initial", initialPos=x.pos,
+                        graceInitial=x.grace}
+                end
+                local c=trace.active
+                local t=at(c,x.now)
+                if x.goneAt and x.goneAt>0 and x.goneAt>=c.start-0.50 and x.goneAt<=x.now then
+                    if c.prev ~= "initial" then mark(c,"gone",x.goneAt-c.start) end
+                end
+                if x.ready==true then mark(c,"ready",t) end
+                if x.bodyReady==true then mark(c,"bodyReady",t) end
+                if x.grace~=nil then
+                    c.graceMax=math.max(c.graceMax or 0,x.grace)
+                    if x.grace>0.05 then mark(c,"gracePositive",t)
+                    elseif c.gracePositive~=nil then mark(c,"graceZero",t) end
+                elseif c.gracePositive~=nil then mark(c,"graceLost",t) end
+                if x.alerts and x.alerts>0 and c.firstAlert==nil then c.firstAlert,c.firstAlertGrace=t,x.grace end
+                if x.enabledTransition then mark(c,"firstEnable",t) end
+                if x.nearest and x.nearest<=8 then mark(c,"firstClose",t) end
+                if x.moving and x.moving>0 then mark(c,"firstMoving",t) end
+                if x.partMotion==true then mark(c,"firstMotion",t) end
+                if c.initialPos==nil then c.initialPos=x.pos end
+                if x.pos and c.initialPos and (x.pos-c.initialPos).Magnitude>=1.25 then mark(c,"move",t) end
+                if x.healing==true then mark(c,"heal",t) end
+                c.last={now=x.now,grace=x.grace,alerts=x.alerts,nearest=x.nearest,complete=x.complete,context=x.context}
+                trace.lastBattle,trace.lastKind,trace.lastJoined=nil,nil,nil
+            end
+            function trace.dump(now)
+                local out={"--- Grace & Encounter Diagnostics (passive; local samples ~0.10s) ---",
+                    "All times relative to observed prior battle loss; initial cycle has no prior battle.",
+                    "Unknown=?; first alert is first observation, not creation time. Enabled is not proof of screen visibility or encounter identity.",
+                    "Only local streamed route markers within 45 studs; close=8 studs; motion is observed Moving-part position change, not proof of grass animation.",
+                    "Grace is read from replicated server expiry without clamping; missing is unknown, not zero. EnragedOrAlert can include Survival ambushes."}
+                for _,c in ipairs(trace.rows) do out[#out+1]=summary(c,now) end
+                if trace.active then out[#out+1]=summary(trace.active,now) end
+                if #trace.rows==0 and trace.active==nil then out[#out+1]="No world interval captured yet." end
+                return table.concat(out,"\n")
+            end
+            return trace
+        end
+        local trace, enabled, errorText = nil, false, nil
+        local markerSets, routeModel, nextRefresh = {}, nil, 0
+        local markerComplete = false
+
+        local function dropRoot(root, rec)
+            for _,connection in ipairs(rec.connections) do pcall(function() connection:Disconnect() end) end
+            markerSets[root]=nil
+        end
+        local function resetMarkers()
+            for root,rec in pairs(markerSets) do dropRoot(root,rec) end
+            routeModel,nextRefresh,markerComplete=nil,0,false
+        end
+        local function addRoot(root)
+            if markerSets[root] then return end
+            local rec={rows={},connections={},count=0,partial=false}
+            markerSets[root]=rec
+            local function add(inst)
+                if not ((inst:IsA("BasePart") and (inst.Name=="Static" or inst.Name=="Moving"))
+                    or (inst:IsA("BillboardGui") and inst.Name=="ShakingGrass")) then return end
+                if rec.rows[inst] then return end
+                if rec.count>=128 then rec.partial=true;return end
+                rec.count=rec.count+1
+                rec.rows[inst]={}
+            end
+            local function remove(inst)
+                if rec.rows[inst] then rec.rows[inst]=nil;rec.count=rec.count-1 end
+            end
+            rec.connections[1]=root.DescendantAdded:Connect(add)
+            rec.connections[2]=root.DescendantRemoving:Connect(remove)
+            for _,desc in ipairs(root:GetDescendants()) do add(desc) end
+        end
+        local function refreshRoots(mapModel,now)
+            if routeModel~=mapModel then resetMarkers();routeModel=mapModel end
+            if mapModel==nil or now<nextRefresh then return end
+            nextRefresh=now+1
+            local allowed,n,patches={},0,0
+            markerComplete=true
+            for _,patch in ipairs(CollectionService:GetTagged("WildEncounter")) do
+                if patch:IsDescendantOf(mapModel) then
+                    if n>=40 then markerComplete=false;break end
+                    n=n+1;patches=patches+1;allowed[patch]=true;addRoot(patch)
+                end
+            end
+            for _,child in ipairs(workspace.Terrain:GetChildren()) do
+                if child:IsA("Attachment") and child.Name=="RoamingGrass" and SafetyNav.isPointInsideModel(mapModel,child.WorldPosition,60) then
+                    if n>=40 then markerComplete=false;break end
+                    n=n+1;allowed[child]=true;addRoot(child)
+                end
+            end
+            for root,rec in pairs(markerSets) do
+                if not allowed[root] or not root:IsDescendantOf(workspace) then dropRoot(root,rec) end
+            end
+            -- Complete means tracked all eligible *loaded* roots, not whole-server coverage.
+            if patches==0 then markerComplete=false end
+        end
+        local function markerPosition(inst)
+            if not inst or not inst:IsDescendantOf(workspace) then return nil end
+            if inst:IsA("Attachment") then return inst.WorldPosition end
+            if inst:IsA("BasePart") then return inst.Position end
+            return nil
+        end
+        local function sampleMarkers(mapModel,pos,now)
+            if mapModel==nil or pos==nil then return nil,nil,nil,nil,false,nil end
+            refreshRoots(mapModel,now)
+            local alerts,moving,nearest,motion,complete,transition=0,0,nil,false,markerComplete,false
+            for root,rec in pairs(markerSets) do
+                if rec.partial or not root:IsDescendantOf(workspace) then complete=false end
+                for inst,item in pairs(rec.rows) do
+                    if inst:IsDescendantOf(root) then
+                        if inst:IsA("BillboardGui") then
+                            local on=inst.Enabled
+                            if on then
+                                local p=markerPosition(inst.Adornee or inst.Parent)
+                                if p then
+                                    local dist=(p-pos).Magnitude
+                                    if dist<=45 then
+                                        alerts=alerts+1
+                                        nearest=math.min(nearest or dist,dist)
+                                        if item.on==false and item.seenAt and now-item.seenAt<=0.35 then transition=true end
+                                    end
+                                else complete=false end
+                            end
+                            item.on,item.seenAt=on,now
+                        elseif inst.Name=="Moving" then
+                            local p=markerPosition(inst)
+                            if p and (p-pos).Magnitude<=45 then
+                                moving=moving+1
+                                if item.pos and item.at and now-item.at<=0.35 and (p-item.pos).Magnitude>0.15 then motion=true end
+                                item.pos,item.at=p,now
+                            else item.pos,item.at=nil,nil end
+                        end
+                    end
+                end
+            end
+            return alerts,nearest,moving,motion,complete,transition
+        end
+        local function readGrace()
+            local expiry=PlayerGui:GetAttribute("OverworldGraceUntil")
+            if type(expiry)~="number" or expiry<=0 or expiry~=expiry then return nil end
+            local ok,serverTime=pcall(function() return workspace:GetServerTimeNow() end)
+            if not ok or type(serverTime)~="number" or serverTime~=serverTime then return nil end
+            return math.max(0,expiry-serverTime)
+        end
+        local function kindOf(session)
+            if not session then return nil end
+            if session.IsBoss==true then return "boss" end
+            local ws=Diag.worldSync
+            if ws and ws.activeApexSessions and ws.activeApexSessions[session] then return "apex/boss" end
+            local v=session:LatestView()
+            if type(v)~="table" or type(v.Seats)~="table" then return "unknown" end
+            local own=v.Seats[session.Seat]
+            local side=own and own.Side
+            local special,wild=false,false
+            if own and own.EnragedOrAlert==true then special=true end
+            for id,seat in pairs(v.Seats) do
+                if type(seat)=="table" and id~=session.Seat and (side==nil or seat.Side~=side) then
+                    if seat.User~=nil or seat.Npc~=nil then return "trainer/player" end
+                    wild=true
+                    if seat.EnragedOrAlert==true then special=true end
+                end
+            end
+            if special then return "EnragedOrAlert" end
+            return wild and "wild(no-special-flag)" or "unknown"
+        end
+        local function sampleWorld()
+            local now=os.clock()
+            local session=ClientBattleSession.current()
+            local route=ArrivalRoute.findLocalMapId(LocalPlayer)
+            local x={now=now,session=session,route=tostring(route or "?"),grace=readGrace()}
+            if session then
+                local ok,kind=pcall(kindOf,session)
+                x.kind=(ok and kind) or "unknown"
+                trace.sample(x)
+                return
+            end
+            local mapModel=type(route)=="string" and workspace:FindFirstChild(route) or nil
+            local char=LocalPlayer.Character
+            local root=char and char:FindFirstChild("HumanoidRootPart")
+            local hum=char and char:FindFirstChildOfClass("Humanoid")
+            x.pos=root and root.Position or nil
+            local ok,ready=pcall(BattleOverworldHooks.canResumeWorldGameplay)
+            x.ready=ok and ready==true or false
+            x.bodyReady=x.ready and root~=nil and not root.Anchored and hum~=nil and hum.Health>0 and hum.WalkSpeed>0
+                and not GameplayControls.isHeldFor(GameplayControls.DIALOG)
+                and not GameplayControls.isHeldFor(GameplayControls.VICTORY)
+                and not GameplayControls.isHeldFor(GameplayControls.EVOLUTION)
+            x.goneAt=Diag.worldSync and Diag.worldSync.lastBattleGoneAt
+            x.healing=HealBot.isHealingNow==true or HealBot.isWarpHealingNow==true
+            x.mode=trace.active and trace.active.route==x.route and trace.active.mode or Diag.getActiveModesText()
+            x.context=tostring(SurvivalBot.smartPhase or "Off").."/"..tostring(CatchBot.noWalkLast or "-")
+            x.alerts,x.nearest,x.moving,x.partMotion,x.complete,x.enabledTransition=sampleMarkers(mapModel,x.pos,now)
+            trace.sample(x)
+        end
+        function Diag.encounterTraceStatus()
+            if errorText then return "Trace paused after error; turn off/on to retry." end
+            if not trace then return "Off — enable to start a new timing trace." end
+            return string.format("%s | %d intervals saved (last 12 retained) | %s",
+                enabled and "Recording" or "Stopped",#trace.rows,trace.active and "observing overworld" or "waiting for world")
+        end
+        function Diag.encounterTraceDump()
+            if not trace then return "" end
+            return trace.dump(os.clock()) .. (errorText and "\nTrace stopped: "..errorText or "")
+        end
+        task.spawn(function()
+            -- User opt-in is non-persistent for this experiment.
+            while isAliveRun() and gui.Parent~=nil do
+                local want=LocalPlayer:GetAttribute("GraceEncounterDiagnostics")==true
+                if want and not enabled then
+                    enabled,trace,errorText=true,newEncounterTrace(),nil
+                elseif not want and enabled then
+                    enabled=false
+                    if trace and trace.active then trace.finish(trace.active,os.clock(),"stopped") end
+                    resetMarkers()
+                end
+                if enabled and not errorText then
+                    local ok,err=pcall(sampleWorld)
+                    if not ok then
+                        errorText=string.sub(tostring(err),1,180)
+                        if trace and trace.active then trace.finish(trace.active,os.clock(),"error") end
+                        resetMarkers()
+                    end
+                end
+                task.wait(enabled and not errorText and 0.10 or 0.35)
+            end
+            resetMarkers()
+        end)
+    end)()
+end
+
 local function waitForWorldResume(maxWait, allowContinueFn, settleSec)
 	local deadline = os.clock() + (maxWait or 12)
 	local needSettle = tonumber(settleSec) or 0.32
@@ -54210,7 +54535,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 			state.nextPulse = now + 0.30
 			return "Park"
 		end
-		local threshold = hasMarker and 1.1 or 7
+		local threshold = hasMarker and 1.1 or 3
 		if not state.noWalkAttempted and (distance > threshold or dy > 7) then
 			if now < (state.nextHop or 0) then return "Park" end
 			state.noWalkAttempted = true
@@ -54230,8 +54555,8 @@ Diag.runProtected("Boot:WorldRunners", function()
 		if hasMarker and n >= 3 then return "Park" end
 		-- The anchor can wake again if no new marker has appeared.
 		state.contactCount = n + 1
-		state.pulseUntil = now + 0.50
-		state.nextPulse = now + (hasMarker and 1.20 or 2.50)
+		state.pulseUntil = now + (hasMarker and 0.50 or 0.75)
+		state.nextPulse = now + (hasMarker and 1.20 or 1.35)
 		return "Pulse"
 	end
 	function CatchBot.fastGrassMotion(state, now, distance, dy, grace, blocked, hasMarker, noWalk)
@@ -54313,7 +54638,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 		return false
 	end
 
-	function CatchBot.tryNoWalkRoam(model, mapModel, hrp, allowed, label)
+	function CatchBot.tryNoWalkRoam(model, mapModel, hrp, allowed, label, holdSeconds, holdAllowed)
 		SafetyNav.setMoveDir(nil, "catch")
 		if not allowed() or model == nil or model.Parent == nil or hrp.Anchored then return "Cancelled" end
 		local pos = SafetyNav.positionOfInstance(model)
@@ -54331,13 +54656,14 @@ Diag.runProtected("Boot:WorldRunners", function()
 		end
 		CatchBot.noWalkLast = label .. " Waiting"
 		CatchBot.setStatus(label .. ": waiting without walking")
-		local deadline = os.clock()+1.6
-		while os.clock() < deadline and allowed() do
+		local continueHold = holdAllowed or allowed
+		local deadline = os.clock()+(holdSeconds or 1.6)
+		while os.clock() < deadline and continueHold() do
 			task.wait(0.1)
 		end
 		SafetyNav.setMoveDir(nil,"catch")
 		if ClientBattleSession.current() ~= nil then return "Battle" end
-		if not allowed() then return "Cancelled" end
+		if not continueHold() then return "Cancelled" end
 		return "NoBattle"
 	end
 	function SurvivalBot.tryRankEnraged(mapId, mapModel, hrp, hum)
@@ -54389,10 +54715,15 @@ Diag.runProtected("Boot:WorldRunners", function()
 		if LocalPlayer:GetAttribute("RoamNoWalkTest") == true then
 			local result = CatchBot.tryNoWalkRoam(target,mapModel,hrp,function()
 				return LocalPlayer:GetAttribute("RoamNoWalkTest")==true and allowed() and isWorldFreeForMove()
-			end,"Survival Enraged No Walk")
+			end,"Survival Enraged No Walk",6.5,function()
+				-- Wait through the target countdown / opening transition, but
+				-- yield immediately to healing, pause, route or phase changes.
+				return LocalPlayer:GetAttribute("RoamNoWalkTest")==true and allowed()
+			end)
 			CatchBot.noWalkLast = "Survival Enraged " .. result
-			Diag.log("INFO","NoWalk",CatchBot.noWalkLast)
-			blocked[key] = os.clock() + (result == "Battle" and 20 or 12)
+			Diag.log("INFO","NoWalk",CatchBot.noWalkLast .. " | "..target.Name.." (6.5s hold cap)")
+			if result=="Cancelled" then return true end
+			blocked[key] = os.clock() + (result == "Battle" and 20 or result == "NoBattle" and 3 or 12)
 			return result == "Battle" or result == "NoBattle"
 		end
 		if closest > 12 then
@@ -55206,7 +55537,8 @@ Diag.runProtected("Boot:WorldRunners", function()
 					end
 					if fastGrass then
 						local valid = {}
-						local dryFallback = not noWalk and not inGraceNow and grassWalkStreakStart ~= nil and now-grassWalkStreakStart >= 10
+						local dryFallback = not inGraceNow and grassWalkStreakStart ~= nil
+							and now-grassWalkStreakStart >= (noWalk and 3 or 10)
 						for _, rec in ipairs(usableSpots) do
 							local candidate = rec.spot
 							local live = candidate.inst or candidate.part
@@ -55471,11 +55803,32 @@ Diag.runProtected("Boot:WorldRunners", function()
 								SafetyNav.setGrassMoveTarget(pos,2.8,grassStillAllowed)
 							elseif action == "Pulse" then
 								if fastMotion.pulseTarget == nil then
-									local dir = flat.Magnitude > 0.5 and flat or hrp.CFrame.LookVector
-									local horizontal = Vector3.new(dir.X,0,dir.Z)
-									local dest = hrp.Position + (horizontal.Magnitude > 0.05 and horizontal.Unit*1.6 or Vector3.zero)
 									local danger = SafetyNav.collectNpcDangerZones(false)
-									if SafetyNav.evaluatePointSafety(dest,danger,3,4) then fastMotion.pulseTarget = dest end
+									if noWalk then
+										local cf,size = grassPart.CFrame,grassPart.Size
+										local dx,dz = math.min(3.2,size.X*0.38),math.min(3.2,size.Z*0.38)
+										local count = fastMotion.contactCount or 1
+										for n=0,4 do
+											local phase = (count+n-1)%5
+											local offset = Vector3.new(phase==0 and dx or phase==2 and -dx or 0,0,phase==1 and dz or phase==3 and -dz or 0)
+											local point = cf:PointToWorldSpace(offset)
+											local dest = Vector3.new(point.X,hrp.Position.Y,point.Z)
+											local dist = (dest-hrp.Position).Magnitude
+											if dist >= 0.9 and dist <= 7 and SafetyNav.evaluatePointSafety(dest,danger,3,4) then
+												fastMotion.pulseTarget = dest
+												break
+											end
+										end
+										if fastMotion.pulseTarget and not fastMotion.contactLogged then
+											fastMotion.contactLogged = true
+											Diag.log("INFO","GrassContact","Anchor wake step (selected patch)")
+										end
+									else
+										local dir = flat.Magnitude > 0.5 and flat or hrp.CFrame.LookVector
+										local horizontal = Vector3.new(dir.X,0,dir.Z)
+										local dest = hrp.Position + (horizontal.Magnitude > 0.05 and horizontal.Unit*1.6 or Vector3.zero)
+										if SafetyNav.evaluatePointSafety(dest,danger,3,4) then fastMotion.pulseTarget = dest end
+									end
 								end
 								if fastMotion.pulseTarget then SafetyNav.setGrassMoveTarget(fastMotion.pulseTarget,0.4,grassStillAllowed)
 								else SafetyNav.setMoveDir(nil,"catch") end
