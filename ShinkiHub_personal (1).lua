@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-grace-approach"
+	local HUB_VERSION = "v10.7.3-stationary-test"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -19768,7 +19768,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		CatchBot.syncHuntMasterFromToggles("AutoOverworldHunt")
 		CatchBot.syncUiState()
 	end)
-	createToggleRow(huntCard, "catch", "Grass No Walk + Contact (Test)", "One safe approach to a live marker during grace, then park; bounded contact steps after grace. Stops for healing.", "GrassNoWalkTest")
+	createToggleRow(huntCard, "catch", "Grass Stationary Only (Test)", "One safe hop to a live marker, then stand still until battle or stop. No contact steps, no chasing, no retry after 12s warning.", "GrassNoWalkTest")
 	createToggleRow(huntCard, "catch", "Roam No Walk (Test)", "One existing approach, then wait instead of zigzagging. Includes verified Enraged in Smart Survival; no new encounter API.", "RoamNoWalkTest")
 	createToggleRow(huntCard, "catch", "Shiny Roamers Only", "Ignore non-shiny roamers; keep farming grass when enabled", "OverworldShinyOnly", function()
 		CatchBot.syncUiState()
@@ -52692,6 +52692,11 @@ Diag.stateSnapshotProvider = function()
 		string.format("Controls: DLG=%s VIC=%s EVO=%s | inSurv=%s inParty=%s", tostring(GameplayControls.isHeldFor(GameplayControls.DIALOG)), tostring(GameplayControls.isHeldFor(GameplayControls.VICTORY)), tostring(GameplayControls.isHeldFor(GameplayControls.EVOLUTION)), tostring(inSurv), tostring(inParty)),
 		string.format("Smart Survival: %s", tostring(SurvivalBot.smartPhase or "Off")),
 		string.format("NoWalkTest: grass=%s roam=%s | last=%s", tostring(LocalPlayer:GetAttribute("GrassNoWalkTest")==true), tostring(LocalPlayer:GetAttribute("RoamNoWalkTest")==true), tostring(CatchBot.noWalkLast or "-")),
+		(function()
+			local st = CatchBot.stationaryStats or {}
+			return string.format("StationaryTest: attempts=%d hops=%d joined=%d noBattleWarnings=%d noMarkerWarnings=%d failed=%d cancelled=%d | last=%s",
+				st.attempts or 0,st.hops or 0,st.joined or 0,st.reported or 0,st.noMarkerWarnings or 0,st.failed or 0,st.cancelled or 0,tostring(st.last or "Idle"))
+		end)(),
 		string.format("Loops: Defeat=%s(waitCd=%s,allAreas=%s) Boss=%s Catch=%s(Grass=%s,Roam=%s,Apex=%s,Hop=%s) Chest=%s SurvJoin=%s SurvLock=%s DeclRev=%s AdvRoute=%s Merch=%s", tostring(isAutoDefeatActive()), tostring(defeatWaitingCooldown), tostring(LocalPlayer:GetAttribute("AutoDefeatAllAreas") == true), tostring(Diag.isAutoFightBosses()), tostring(isAutoCatchActive()), tostring(isAutoFarmGrass()), tostring(isAutoOverworldHunt()), tostring(isAutoFightApex()), tostring(LocalPlayer:GetAttribute("AutoHopRoutes") == true), tostring(isAutoCollectChests()), tostring(LocalPlayer:GetAttribute("SurvivalAutoJoin") == true), tostring(LocalPlayer:GetAttribute("SurvivalBlockRouteHop") ~= false), tostring(LocalPlayer:GetAttribute("SurvivalAutoDeclineRevive") == true), tostring(LocalPlayer:GetAttribute("SurvivalAdvanceRouteOnEnd") == true), tostring(LocalPlayer:GetAttribute("MerchantAutoBuy") == true)),
 		string.format("Party: %s | Heal=%s(scope=%s,busy=%s) | ReadyNPCs=%d | ReadyChests=%d(route=%d)", hpTxt, tostring(isAutoHealEnabled()), tostring(HealBot.getScope()), tostring(HealBot.isHealingNow), readyNpcs, readyChests, liveReadyChests),
 		string.format("Prio: %s | Winner=%s | BossReady=%s ApexReady=%s StoryWork=%s ChestWork=%s", prioCsv, prioWin, tostring(bossReadySnap), tostring(apexReadySnap), tostring(StoryBot.hasActiveWork == true), tostring(ChestBot.hasReadyWork == true)),
@@ -54649,7 +54654,147 @@ Diag.runProtected("Boot:WorldRunners", function()
 		end
 		return "Park"
 	end
+	-- Strict stationary experiment. No catch walking, pulses, anchor seeding, or
+	-- new encounter calls. A trial owns exactly one direct relocation, then observes.
+	function CatchBot.stationaryGrassGrace()
+		local ok, value = pcall(function()
+			local expiry = PlayerGui:GetAttribute("OverworldGraceUntil")
+			if type(expiry) ~= "number" or expiry <= 0 then return nil end
+			return math.max(0, expiry - workspace:GetServerTimeNow())
+		end)
+		if ok then return value end
+		return nil
+	end
+	function CatchBot.stationaryGrassStats()
+		if CatchBot.stationaryStats == nil then
+			CatchBot.stationaryStats = {attempts=0,joined=0,cancelled=0,failed=0,reported=0,noMarkerWarnings=0,hops=0,last="Idle"}
+		end
+		return CatchBot.stationaryStats
+	end
+	function CatchBot.runStationaryGrassTrial(spots, hrp, mapModel, allowedPatches, preferredPatchId, approachAllowed, holdAllowed)
+		local stats = CatchBot.stationaryGrassStats()
+		SafetyNav.setMoveDir(nil,"catch")
+		if not approachAllowed() or hrp.Anchored then return end
+		local owner = SafetyNav.getMoveOwner()
+		if owner ~= nil and owner ~= "catch" then return end
+
+		-- Only the existing enabled shaking-grass marker is positive visual evidence.
+		-- Static/Moving parts alone can be inactive seed points, so exclude them.
+		local chosen, chosenPos, chosenDest, bestDist, bestPreferred
+		local danger, sawVisual = nil,false
+		for _,spot in ipairs(spots) do
+			local marker, live = spot.alertGui, spot.inst or spot.part
+			if marker ~= nil and marker:IsDescendantOf(workspace) and marker.Enabled
+				and live ~= nil and live:IsDescendantOf(workspace)
+				and (mapModel == nil or spot.inMap)
+				and (allowedPatches == nil or allowedPatches[spot.patchId] == true) then
+				sawVisual=true
+				local pos = SafetyNav.getLiveSpotPosition(spot)
+				if pos ~= nil then
+					local dist = (pos-hrp.Position).Magnitude
+					local pref = preferredPatchId ~= nil and spot.patchId == preferredPatchId
+					if chosen == nil or (pref and not bestPreferred) or (pref == bestPreferred and dist < bestDist) then
+						danger = danger or SafetyNav.collectNpcDangerZones(false)
+						local gy, floor = SafetyNav.findGroundY(pos.X,pos.Y,pos.Z)
+						if floor and math.abs(gy-pos.Y)<=6 then
+							local dest = Vector3.new(pos.X,gy,pos.Z)
+							-- Do not use the multi-stage sky-hop helper: the test
+							-- is one relocation only, and unsafe paths are skipped.
+							if SafetyNav.evaluatePointSafety(dest,danger,3,4)
+								and not SafetyNav.segmentCrossesDangerVolume(hrp.Position,dest,danger,5,5) then
+								chosen,chosenPos,chosenDest,bestDist,bestPreferred=spot,pos,dest,dist,pref
+							end
+						end
+					end
+				end
+			end
+		end
+		if chosen == nil then
+			stats.last = sawVisual and "Live marker unsafe" or "No live marker"
+			stats.idleSince=stats.idleSince or os.clock()
+			if os.clock()-stats.idleSince>=12 and not stats.idleReported then
+				stats.idleReported=true
+				stats.noMarkerWarnings=stats.noMarkerWarnings+1
+				Diag.log("WARN","StationaryGrass","12s without safe live marker: "..stats.last.." (no movement)")
+			end
+			CatchBot.noWalkLast = "Stationary: "..stats.last
+			CatchBot.setStatus("Stationary test: "..stats.last.." (no movement)")
+			return
+		end
+		stats.idleSince,stats.idleReported=nil,false
+
+		local marker = chosen.alertGui
+		if not approachAllowed() or hrp.Anchored or not marker:IsDescendantOf(workspace) or not marker.Enabled then return end
+		stats.attempts=stats.attempts+1
+		local trial=stats.attempts
+		local started=os.clock()
+		local initialGrace=CatchBot.stationaryGrassGrace()
+		local function fmt(v) if v==nil then return "?" end return string.format("%.2f",v) end
+		local function finish(result, realBattle, moved, targetMoved, positive, zero, missing, reported)
+			stats.last=result
+			if realBattle then stats.joined=stats.joined+1
+			elseif result=="Cancelled" then stats.cancelled=stats.cancelled+1
+			else stats.failed=stats.failed+1 end
+			CatchBot.noWalkLast="Stationary: "..result
+			Diag.log("INFO","StationaryGrass",string.format(
+				"#%d %s | hold=%ss | initialGrace=%s | positiveAt=%s | zeroAt=%s | playerDrift=%s st | markerDrift=%s st | markerLostAt=%s | warned=%s",
+				trial,result,fmt(os.clock()-started),fmt(initialGrace),fmt(positive),fmt(zero),fmt(moved),fmt(targetMoved),fmt(missing),tostring(reported)))
+		end
+		if not moveCharacterTo(CFrame.new(chosenDest), approachAllowed) then
+			finish("ApproachFailed",false,0,0,nil,nil,nil,false)
+			task.wait(0.5)
+			return
+		end
+		stats.hops=stats.hops+1
+		local parked = hrp.Position
+		local moved, targetMoved = 0,0
+		local positive,zero,missing
+		local reported=false
+		Diag.log("INFO","StationaryGrass",string.format("#%d One hop | %s | %.1f studs | grace=%s",trial,chosen.kind,bestDist,fmt(initialGrace)))
+		-- Leave the character exactly where it landed. Never chase the marker,
+		-- including when its grace expires, it moves away, or it vanishes.
+		while true do
+			if ClientBattleSession.current() ~= nil then
+				finish("BattleJoined",true,moved,targetMoved,positive,zero,missing,reported)
+				return
+			end
+			if not holdAllowed() then
+				finish("Cancelled",false,moved,targetMoved,positive,zero,missing,reported)
+				return
+			end
+			local elapsed=os.clock()-started
+			local displacement=hrp.Position-parked
+			moved=math.max(moved,Vector3.new(displacement.X,0,displacement.Z).Magnitude)
+			local rem=CatchBot.stationaryGrassGrace()
+			if rem ~= nil then
+				if rem>0.05 and positive==nil then positive=elapsed end
+				if rem<=0.05 and positive~=nil and zero==nil then zero=elapsed end
+			end
+			if marker:IsDescendantOf(workspace) and marker.Enabled then
+				local markerPos=SafetyNav.positionOfInstance(marker.Adornee or marker.Parent)
+				if markerPos~=nil then
+					local d=markerPos-chosenPos
+					targetMoved=math.max(targetMoved,Vector3.new(d.X,0,d.Z).Magnitude)
+				end
+			elseif missing==nil then missing=elapsed end
+			if elapsed>=12 and not reported then
+				reported=true
+				stats.reported=stats.reported+1
+				Diag.log("WARN","StationaryGrass",string.format(
+					"#%d NoBattle after 12s | still parked (no retry) | zeroAt=%s | playerDrift=%s st | markerDrift=%s st | markerLostAt=%s",
+					trial,fmt(zero),fmt(moved),fmt(targetMoved),fmt(missing)))
+			end
+			stats.last=reported and "NoBattle: parked" or "Parked"
+			CatchBot.noWalkLast="Stationary: "..stats.last
+			CatchBot.setStatus(string.format("Stationary test #%d: %s | grace %s | %.1fs",trial,stats.last,fmt(rem),elapsed))
+			task.wait(0.1)
+		end
+	end
+
 	local function resetGrassTracking()
+		if CatchBot.stationaryStats then
+			CatchBot.stationaryStats.idleSince, CatchBot.stationaryStats.idleReported = nil, false
+		end
 		table.clear(fastMotion)
 		grassWalkStreakStart = nil
 		activeSpotKey = nil
@@ -55495,7 +55640,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 							anchoredSince = now
 						end
 						local ancDur = now - anchoredSince
-						if hrp.Anchored and ancDur >= 4.5 and now - lastAnchorRecoverAt >= 4.0 and ClientBattleSession.current() == nil and isWorldFreeForMove(0.35) then
+						if not noWalk and hrp.Anchored and ancDur >= 4.5 and now - lastAnchorRecoverAt >= 4.0 and ClientBattleSession.current() == nil and isWorldFreeForMove(0.35) then
 							lastAnchorRecoverAt = now
 							-- Flush stale battle/dialog lock left over from Apex/NPC exit
 							local wsRec = Diag.worldSync
@@ -55589,6 +55734,22 @@ Diag.runProtected("Boot:WorldRunners", function()
 							and not HealBot.isHealingNow and not HealBot.isWarpHealingNow
 							and (PrioK == nil or not PrioK.shouldYield("catch"))
 							and ArrivalRoute.findLocalMapId(LocalPlayer) == mapId and isWorldFreeForMove()
+					end
+					if noWalk then
+						local function holdStationary()
+							return isAliveRun() and LocalPlayer:GetAttribute("GrassNoWalkTest") == true and isAutoFarmGrass()
+								and not CatchBot.manualPauseActive and not Diag.isHubPaused()
+								and not HealBot.isHealingNow and not HealBot.isWarpHealingNow
+								and not chestManualBusy and not chestLoopBusy and not storyLoopBusy
+								and not Diag.bossBusy and not Diag.materialFarmBusy
+								and (PrioK == nil or not PrioK.shouldYield("catch"))
+								and ArrivalRoute.findLocalMapId(LocalPlayer) == mapId
+								and LocalPlayer.Character ~= nil and hrp.Parent == LocalPlayer.Character
+						end
+						CatchBot.runStationaryGrassTrial(spots, hrp, mapModel, allowedPatches, preferredPatchId,
+							function() return holdStationary() and grassStillAllowed() and not isBlockedByBody end,
+							holdStationary)
+						return
 					end
 					if fastGrass then
 						local valid = {}
