@@ -1194,7 +1194,7 @@ do
 	local StarterGui = game:GetService("StarterGui")
 	local Stats = game:GetService("Stats")
 	local TeleportService = game:GetService("TeleportService")
-	local HUB_VERSION = "v10.7.3-motion-trace"
+	local HUB_VERSION = "v10.7.3-grace-approach"
 	local REPORT_URL = "https://eleonshub.yunusabixd.workers.dev/report"
 	local PUBLIC_REPORT_TOKEN = "shinkihub-public-report-v1"
 	local HEARTBEAT_FILE = "eleon_hub_heartbeat_" .. tostring(LocalPlayer.UserId) .. ".json"
@@ -19768,7 +19768,7 @@ Diag.runProtected("Boot:CatchBot", function()
 		CatchBot.syncHuntMasterFromToggles("AutoOverworldHunt")
 		CatchBot.syncUiState()
 	end)
-	createToggleRow(huntCard, "catch", "Grass No Walk + Contact (Test)", "One safe hop per marker, then short contact steps when needed; pauses during grace and healing.", "GrassNoWalkTest")
+	createToggleRow(huntCard, "catch", "Grass No Walk + Contact (Test)", "One safe approach to a live marker during grace, then park; bounded contact steps after grace. Stops for healing.", "GrassNoWalkTest")
 	createToggleRow(huntCard, "catch", "Roam No Walk (Test)", "One existing approach, then wait instead of zigzagging. Includes verified Enraged in Smart Survival; no new encounter API.", "RoamNoWalkTest")
 	createToggleRow(huntCard, "catch", "Shiny Roamers Only", "Ignore non-shiny roamers; keep farming grass when enabled", "OverworldShinyOnly", function()
 		CatchBot.syncUiState()
@@ -54572,12 +54572,21 @@ Diag.runProtected("Boot:WorldRunners", function()
 	local lastAnchorRecoverAt = 0
 
 	local fastMotion = {}
+	local graceApproachUsed = false
 	-- The park-only test repeatedly locked markers at 0 studs without a battle.
 	-- Retain the one-hop approach, then use the existing bounded contact step.
-	function CatchBot.noWalkGrassMotion(state, now, distance, dy, grace, blocked, hasMarker)
+	function CatchBot.noWalkGrassMotion(state, now, distance, dy, grace, blocked, hasMarker, allowGraceApproach)
 		if grace or blocked then
 			state.pulseUntil, state.pulseTarget = nil, nil
 			state.nextPulse = now + 0.30
+			-- Use the existing movement path only for a positive live alert.
+			-- Do not move while blocked, pulse during grace, or retry this hop.
+			if grace and not blocked and allowGraceApproach and hasMarker and not state.noWalkAttempted
+				and distance > 7 and dy <= 7 and now >= (state.nextHop or 0) then
+				state.noWalkAttempted = true
+				state.nextHop = now + 0.7
+				return "Hop"
+			end
 			return "Park"
 		end
 		local threshold = hasMarker and 1.1 or 3
@@ -54604,8 +54613,8 @@ Diag.runProtected("Boot:WorldRunners", function()
 		state.nextPulse = now + (hasMarker and 1.20 or 1.35)
 		return "Pulse"
 	end
-	function CatchBot.fastGrassMotion(state, now, distance, dy, grace, blocked, hasMarker, noWalk)
-		if noWalk then return CatchBot.noWalkGrassMotion(state, now, distance, dy, grace, blocked, hasMarker) end
+	function CatchBot.fastGrassMotion(state, now, distance, dy, grace, blocked, hasMarker, noWalk, allowGraceApproach)
+		if noWalk then return CatchBot.noWalkGrassMotion(state, now, distance, dy, grace, blocked, hasMarker, allowGraceApproach) end
 		state.noWalkAttempted = nil
 		if blocked then state.pulseUntil = nil; return "Park" end
 		local near = hasMarker and 1.1 or 2.8
@@ -55468,6 +55477,7 @@ Diag.runProtected("Boot:WorldRunners", function()
 					end
 					local graceRem = if type(CatchBot.getOverworldGraceRemaining) == "function" then CatchBot.getOverworldGraceRemaining() else 0
 					local inGraceNow = graceRem > 0.05
+					if not inGraceNow then graceApproachUsed = false end
 					if inGraceNow then
 						grassWalkStreakStart = now
 					end
@@ -55667,8 +55677,12 @@ Diag.runProtected("Boot:WorldRunners", function()
 							fastMotion.nextPulse = now + 0.35
 							Diag.log("INFO", "GrassFast", ("Locked %s | %.0f studs"):format(spot.kind, flat.Magnitude))
 						end
-						local action = CatchBot.fastGrassMotion(fastMotion,now,flat.Magnitude,math.abs(delta.Y),inGraceNow,isBlockedByBody,alert ~= nil,noWalk)
+						local action = CatchBot.fastGrassMotion(fastMotion,now,flat.Magnitude,math.abs(delta.Y),inGraceNow,isBlockedByBody,alert ~= nil,noWalk,not graceApproachUsed)
 						if action == "Hop" then
+							if noWalk and inGraceNow then
+								graceApproachUsed = true
+								Diag.log("INFO","GrassGraceApproach","One live-marker approach attempted during grace")
+							end
 							SafetyNav.setMoveDir(nil,"catch")
 							local gy, floor = SafetyNav.findGroundY(pos.X,pos.Y,pos.Z)
 							if not floor or math.abs(gy-pos.Y)>6 then gy=pos.Y+2.5 end
